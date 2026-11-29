@@ -145,7 +145,7 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
   },
   'services/src/biz/org-clone/clone.service.ts': {
     count: 3,
-    why: 'a test copy of an org (the Org row of a copy: its finish, its conversion, its marker): assertCloneAllowed, convertToTestOrg and markOrgEnvironment call assertHomeIsHere first, and the copy is written only into an org marked dev; the copy itself is written through a local handle, after assertCloneAllowed',
+    why: 'a test copy of an org (the Org row of a copy: its finish, its conversion, its marker): assertCloneAllowed, convertToTestOrg and markOrgEnvironment call assertHomeIsHere first, and the copy is written only into an org marked dev; the copy itself, and the purge of the books an earlier copy took, are written through a local handle, after assertCloneAllowed',
   },
   'services/src/biz/cash-register/payment-receipt.service.ts': {
     count: 1,

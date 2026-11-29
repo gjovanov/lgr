@@ -265,7 +265,9 @@ Counts only, as everywhere in FR-25.
    ```
 
    It must end `NO LEAKS`, and say for each pair "the company's books: N rows of the real org looked
-   for in the copy: 0 copied". Run it again after the next nightly sync.
+   for in the copy: 0 copied". Run it again after the next nightly sync. The rows looked for include
+   the books' own lines of the audit trail (its accounting and payroll entries), which the copy leaves
+   out too.
 
 ### Step 8: the VAT files into the home
 
@@ -318,8 +320,9 @@ stores, so it reads both stores' documents.
 
 - Never let the test-org sync run a release without the books rule after the first book lands in a
   store org: the company's ledger would be copied to the testers' orgs, and a later sync never removes
-  it. If it happened, `org-clone.ts leaks` says so (`N copied`). The cure is `org-clone.ts reset` of
-  that test org, then a fresh `sync`.
+  it. If it happened, `org-clone.ts leaks` says so (`N copied`). The cure is `org-clone.ts purge-books`
+  of that pair (a dry run, then `--execute --expect <its count>`), which takes out only the copies, or
+  `org-clone.ts reset` of that test org, then a fresh `sync`.
 - Never import into one org of the split alone. The other's share goes stale, and the nightly stops
   on the shares not adding up.
 - Never import the VAT files into `<store>`. One VAT return per company: the home's.

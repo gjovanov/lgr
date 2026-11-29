@@ -236,6 +236,13 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   refused, and so is a books org the day it stops keeping books. A new sealed model (`SEALED_PATHS`) joins that list,
   or `org-clone.flow.test.ts` fails.
 
+- ⚠ **The copy leaves the books' lines of the audit trail out too (2026-11-29).** Everything an org that keeps books
+  writes to its trail under the `accounting` or `payroll` module (`policy.ts#BOOKS_AUDIT_MODULES`) is the books: an
+  entry corrected by hand names its amounts, a group's cost override the unit cost and the reason, a payroll reveal the
+  reason typed. Taken by module, so a new kind of entry there is left out by default. `org-clone.ts leaks` counts a copy
+  of one, and `org-clone.ts purge-books` takes out what an earlier sync copied (a sync never deletes): a dry run prints
+  the count, an execute takes one pair and that count (`--expect`), and touches only copies, never the test org's own.
+
 - ⚠ **A store of a split never takes payroll:** the import answers 409 `payroll_in_home`, on top of
   `payroll_engine_not_set`. A store's share would declare part of the company.
 

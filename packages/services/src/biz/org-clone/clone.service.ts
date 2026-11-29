@@ -19,7 +19,8 @@
  * 2. **Nothing reaches outward.** Hardware, devices, credentials, invites, mail logs and inboxes
  *    are never copied (`policy.ts#NEVER_CLONED`); the daily digest and the nightly backup are
  *    switched off on the copy. A source that keeps a company's books keeps them too, and its payroll
- *    (`policy.ts#BOOKS_NEVER_CLONED`, FR-25 R7), and `scanCopyForBooks` proves the copy holds none.
+ *    (`policy.ts#BOOKS_NEVER_CLONED`, FR-25 R7) and their lines of the audit trail (`BOOKS_AUDIT_MODULES`), and
+ *    `scanCopyForBooks` proves the copy holds none (`purgeCopiedBooks` takes out what an earlier copy took).
  * 3. **No file store.** Files, documents, archives and backups are not copied, so a delete in the
  *    test org cannot reach a file of the real one.
  * 4. **Idempotent and stateless.** A copy's id is a pure function of its source's (`ids.ts`) and a
@@ -43,11 +44,12 @@ import { contentHash } from './canonical.js'
 import { HEX24, cloneIdHex } from './ids.js'
 import { namedIds } from './leaks.js'
 import {
-  BOOKS_NEVER_CLONED,
   IDENTITY_FIELDS,
   KEPT_ON_RESET,
   OUTWARD_SWITCHES_OFF,
   REFUSED_SOURCE_MODELS,
+  booksParts,
+  carriedRows,
   clonePlain,
   clonedModels,
   copyOrder,
@@ -276,6 +278,8 @@ interface Ctx {
   tgtHex: string
   env: RemapEnv
   overrides: ReadonlyMap<string, string>
+  /** Which of a model's source rows the copy takes (`policy.ts#carriedRows`): all, less a part of the books. */
+  carried: (model: string) => Record<string, unknown>
   log: CloneLog
 }
 
@@ -370,7 +374,7 @@ async function copyOrdinary(name: string, ctx: Ctx): Promise<CollectionResult> {
     batch = []
     await writeBatch(name, coll, docs, ctx, res)
   }
-  const cursor = coll.find({ orgId: ctx.srcOid }).sort({ _id: 1 }).batchSize(ctx.batch)
+  const cursor = coll.find({ ...ctx.carried(name), orgId: ctx.srcOid }).sort({ _id: 1 }).batchSize(ctx.batch)
   for await (const doc of cursor as any) {
     batch.push(doc)
     if (batch.length >= ctx.batch) await flush()
@@ -496,6 +500,7 @@ export async function cloneOrgData(opts: CloneOptions): Promise<CloneReport> {
     activateAdmins: !!opts.activateAdmins,
     batch: Math.max(50, Math.min(opts.batchSize ?? 500, 2000)),
     srcOid, tgtOid, srcHex, tgtHex, env, overrides, log,
+    carried: name => carriedRows(name, source),
   }
 
   const collections: CollectionResult[] = []
@@ -535,6 +540,12 @@ export async function cloneOrgData(opts: CloneOptions): Promise<CloneReport> {
     if (!tenant.includes(name)) continue
     const rows = await model(name).collection.countDocuments({ orgId: srcOid })
     if (rows) notCloned.push({ model: name, reason, rows })
+  }
+  // A part of the books inside a model that is copied (the audit trail's): the rows the copy left out.
+  for (const part of booksParts(source)) {
+    if (!Object.keys(part.filter).length || !tenant.includes(part.model)) continue
+    const rows = await model(part.model).collection.countDocuments({ ...part.filter, orgId: srcOid })
+    if (rows) notCloned.push({ model: part.model, reason: part.reason, rows })
   }
 
   const sum = (k: keyof CollectionResult) => collections.reduce((n, c) => n + (c[k] as number), 0)
@@ -748,16 +759,17 @@ export interface CompareRow { model: string; source: number; target: number }
 
 /**
  * Document counts per carried model, side by side. The target may hold more (what only it created); fewer is a copy not yet made.
- * A source that keeps a company's books carries none of them, so they are not rows here (`scanCopyForBooks` checks them).
+ * A source that keeps a company's books carries none of them, so they are not rows here (`scanCopyForBooks` checks them), and
+ * the source's count of a model that holds a part of them (the audit trail) is of the rows the copy takes.
  */
 export async function compareOrgs(sourceOrgId: string, targetOrgId: string): Promise<CompareRow[]> {
   const srcOid = asOid(sourceOrgId, 'source')
   const tgtOid = asOid(targetOrgId, 'target')
-  const source = (await Org.collection.findOne({ _id: srcOid }, { projection: { 'settings.accounting.books.mode': 1 } })) as RawOrg | null
+  const sourceOrg = (await Org.collection.findOne({ _id: srcOid }, { projection: { 'settings.accounting.books.mode': 1 } })) as RawOrg | null
   const rows: CompareRow[] = []
-  for (const name of clonedModels(tenantCollections(), source)) {
+  for (const name of clonedModels(tenantCollections(), sourceOrg)) {
     const coll = model(name).collection
-    const [source, target] = await Promise.all([coll.countDocuments({ orgId: srcOid }), coll.countDocuments({ orgId: tgtOid })])
+    const [source, target] = await Promise.all([coll.countDocuments({ ...carriedRows(name, sourceOrg), orgId: srcOid }), coll.countDocuments({ orgId: tgtOid })])
     if (source || target) rows.push({ model: name, source, target })
   }
   return rows
@@ -837,28 +849,25 @@ export interface BooksScan {
 }
 
 /**
- * READ-ONLY: does the copy hold a copy of the real org's books (FR-25 R7)? The leak scan cannot tell: a
- * copied entry has every id rewritten, so it names nothing of the real org. A copy's id is a function of
- * its source's (`ids.ts`), so each row of the books is looked for under the id its copy would carry. The
- * test org's own accounting, typed in there, is not a copy and is not counted. Counts only.
+ * The rows of the copy that are a copy of a part of the real org's books (`booksParts`), per model: each row of the
+ * books is looked for under the id its copy would carry (`ids.ts`), so the test org's own rows, typed in there, are not
+ * among them. `checked` is how many rows of the books were looked for.
  */
-export async function scanCopyForBooks(sourceOrgId: string, targetOrgId: string): Promise<BooksScan> {
-  const { source, target } = await assertCloneAllowed(sourceOrgId, targetOrgId)
-  if (!keepsBooks(source)) return { keepsBooks: false, checked: 0, copied: {} }
+async function copiesOfBooks(source: RawOrg, target: RawOrg): Promise<{ checked: number; copies: Map<string, Oid[]> }> {
   const tgtHex = String(target._id)
-  const copied: Record<string, number> = {}
+  const copies = new Map<string, Oid[]>()
   let checked = 0
-  for (const name of Object.keys(BOOKS_NEVER_CLONED)) {
-    const coll = mongoose.models[name]?.collection
+  for (const part of booksParts(source)) {
+    const coll = mongoose.models[part.model]?.collection
     if (!coll) continue
     let batch: Oid[] = []
     const flush = async () => {
       if (!batch.length) return
-      const held = await coll.countDocuments({ _id: { $in: batch }, orgId: target._id })
+      const held = await coll.find({ _id: { $in: batch }, orgId: target._id }, { projection: { _id: 1 } }).toArray()
       batch = []
-      if (held) copied[name] = (copied[name] ?? 0) + held
+      if (held.length) copies.set(part.model, [...(copies.get(part.model) ?? []), ...held.map(d => d._id as Oid)])
     }
-    for await (const d of coll.find({ orgId: source._id }, { projection: { _id: 1 } }) as any) {
+    for await (const d of coll.find({ ...part.filter, orgId: source._id }, { projection: { _id: 1 } }) as any) {
       const hex = String(d._id).toLowerCase()
       if (!HEX24.test(hex)) continue
       checked++
@@ -867,5 +876,67 @@ export async function scanCopyForBooks(sourceOrgId: string, targetOrgId: string)
     }
     await flush()
   }
-  return { keepsBooks: true, checked, copied }
+  return { checked, copies }
+}
+
+/**
+ * READ-ONLY: does the copy hold a copy of the real org's books (FR-25 R7)? The leak scan cannot tell: a
+ * copied entry has every id rewritten, so it names nothing of the real org. A copy's id is a function of
+ * its source's (`ids.ts`), so each row of the books is looked for under the id its copy would carry: the rows
+ * of every model of the books, and the books' own lines of the audit trail. The test org's own accounting,
+ * typed in there, is not a copy and is not counted. Counts only.
+ */
+export async function scanCopyForBooks(sourceOrgId: string, targetOrgId: string): Promise<BooksScan> {
+  const { source, target } = await assertCloneAllowed(sourceOrgId, targetOrgId)
+  if (!keepsBooks(source)) return { keepsBooks: false, checked: 0, copied: {} }
+  const { checked, copies } = await copiesOfBooks(source, target)
+  return { keepsBooks: true, checked, copied: Object.fromEntries([...copies].map(([name, ids]) => [name, ids.length])) }
+}
+
+export interface BooksPurge {
+  /** Whether the real org keeps a company's books. When it does not, nothing was looked for. */
+  keepsBooks: boolean
+  execute: boolean
+  /** Rows of the real org's books looked for in the copy. */
+  checked: number
+  /** Per model, the rows of the copy that are a copy of them: deleted, or on a dry run, to be. */
+  found: Record<string, number>
+  /** How many were deleted. 0 on a dry run. */
+  deleted: number
+}
+
+/**
+ * Take out of a test copy what `scanCopyForBooks` finds there: the copies of the real org's books that a sync made
+ * before the policy left them out (a sync never deletes what a copy holds, rule 5). Only a COPY of a row of the books
+ * is touched, found under the id its copy carries: what the test org typed in itself stays. The real org keeps every
+ * one of them, so the way back is the real org itself.
+ *
+ * A dry run unless `execute`, and an execute is told how many rows it deletes (`expect`, the dry run's count): when
+ * the copy holds another number, it refuses and deletes nothing.
+ */
+export async function purgeCopiedBooks(opts: { sourceOrgId: string; targetOrgId: string; execute: boolean; expect?: number; log?: CloneLog }): Promise<BooksPurge> {
+  const { source, target } = await assertCloneAllowed(opts.sourceOrgId, opts.targetOrgId)
+  const report: BooksPurge = { keepsBooks: keepsBooks(source), execute: !!opts.execute, checked: 0, found: {}, deleted: 0 }
+  if (!report.keepsBooks) return report
+  const { checked, copies } = await copiesOfBooks(source, target)
+  report.checked = checked
+  report.found = Object.fromEntries([...copies].map(([name, ids]) => [name, ids.length]))
+  if (!report.execute) return report
+
+  const total = Object.values(report.found).reduce((a, b) => a + b, 0)
+  if (opts.expect === undefined || !Number.isInteger(opts.expect)) {
+    throw new OrgCloneError('expect_required', `an execute is told how many rows it deletes (the dry run's count): the copy holds ${total}, nothing was deleted`)
+  }
+  if (opts.expect !== total) throw new OrgCloneError('count_changed', `the copy holds ${total} copies of the books, not ${opts.expect}: nothing was deleted`)
+  for (const [name, ids] of copies) {
+    const coll = model(name).collection
+    let deleted = 0
+    for (let i = 0; i < ids.length; i += 1000) {
+      const r = await coll.deleteMany({ _id: { $in: ids.slice(i, i + 1000) }, orgId: target._id })
+      deleted += r.deletedCount ?? 0
+    }
+    report.deleted += deleted
+    opts.log?.(`${name}: ${deleted} deleted`)
+  }
+  return report
 }

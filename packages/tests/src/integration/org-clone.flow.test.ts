@@ -14,9 +14,9 @@ import { AuditLog, Identity, Invoice, LeaveBalance, Org, OrgApp, OrgLogo, Produc
 import { tenantCollections } from 'services/biz/backup/backup-bundle.service'
 import {
   OrgCloneError, assertCloneAllowed, cloneOrgData, compareOrgs, convertToTestOrg, createTestOrgFrom,
-  markOrgEnvironment, resetOrgData, scanCopyForBooks, scanCopyForLeaks,
+  markOrgEnvironment, purgeCopiedBooks, resetOrgData, scanCopyForBooks, scanCopyForLeaks,
 } from 'services/biz/org-clone/clone.service'
-import { BOOKS_NEVER_CLONED } from 'services/biz/org-clone/policy'
+import { BOOKS_AUDIT_MODULES, BOOKS_NEVER_CLONED, booksParts, carriedRows } from 'services/biz/org-clone/policy'
 import { cloneIdHex } from 'services/biz/org-clone/ids'
 import { contentHash } from 'services/biz/org-clone/canonical'
 
@@ -600,6 +600,19 @@ describe('every model with an orgId takes a side', () => {
     }
   })
 
+  it("a books org's copy leaves the books' audit entries out of a trail it otherwise carries", () => {
+    const books = { settings: { accounting: { books: { mode: 'books' } } } }
+    expect(BOOKS_AUDIT_MODULES).toEqual(['accounting', 'payroll'])
+    expect(booksParts(books).map(p => p.model)).toEqual([...Object.keys(BOOKS_NEVER_CLONED), 'AuditLog'])
+    expect(booksParts(books).filter(p => Object.keys(p.filter).length).map(p => [p.model, p.filter])).toEqual([['AuditLog', { module: { $in: ['accounting', 'payroll'] } }]])
+    expect(carriedRows('AuditLog', books)).toEqual({ $nor: [{ module: { $in: ['accounting', 'payroll'] } }] })
+    expect(carriedRows('Invoice', books)).toEqual({})
+    for (const mode of [undefined, 'own', 'branch']) {
+      expect(booksParts({ settings: { accounting: { books: { mode } } } })).toEqual([])
+      expect(carriedRows('AuditLog', { settings: { accounting: { books: { mode } } } })).toEqual({})
+    }
+  })
+
   it('a books org\'s copy leaves out every model that holds a sealed value, so its key refuses nothing', async () => {
     const { refusedSourceModels, REFUSED_SOURCE_MODELS } = await import('services/biz/org-clone/policy')
     const { SEALED_PATHS } = await import('services/biz/personal-data/restore')
@@ -728,6 +741,148 @@ describe('a real org that keeps a company\'s books (FR-25 R7)', () => {
     expect(out + err).toContain('LEAKS FOUND')
     expect(out + err).toContain(`the company's books: ${BOOKS.length} rows of the real org looked for in the copy: ${BOOKS.length} copied`)
     expect(out + err).toContain('    JournalEntry: 1')
+  })
+
+  /**
+   * The books' own lines in the audit trail, as the accounting and the payroll write them: an entry corrected by hand
+   * (its amounts), a group's cost override (the unit cost and the reason typed), a payroll reveal (the reason typed).
+   */
+  async function giveBooksAudit(shop: Shop) {
+    const by = { orgId: shop.org._id, userId: shop.admin._id }
+    await AuditLog.create({
+      ...by, action: 'update', module: 'accounting', entityType: 'journal_entry', entityId: new mongoose.Types.ObjectId(), entityName: 'JE-1',
+      changes: [{ field: 'lines.0.debit', oldValue: 120.5, newValue: 125.5 }],
+    } as any)
+    await AuditLog.create({
+      ...by, action: 'create', module: 'accounting', entityType: 'group_cost_override', entityId: new mongoose.Types.ObjectId(), entityName: 'СТОКИ:Болтове',
+      changes: [{ field: 'unitCost', oldValue: null, newValue: 0.4 }, { field: 'reason', oldValue: null, newValue: 'Брак' }],
+    } as any)
+    await AuditLog.create({
+      ...by, action: 'reveal', module: 'payroll', entityType: 'payroll_run', entityId: new mongoose.Types.ObjectId(), entityName: 'Заплати 2025-03',
+      changes: [{ field: 'items', oldValue: 'проверка на осигуровките', newValue: '[REDACTED]' }],
+    } as any)
+    return 3
+  }
+  const booksAuditOf = (orgId: string) => coll('AuditLog').countDocuments({ orgId: oid(orgId), module: { $in: ['accounting', 'payroll'] } })
+
+  it("leaves the books' and the payroll's audit entries out of the copy, and copies the rest of the trail", async () => {
+    const shop = await realShop('audit')
+    await keepBooks(shop.id)
+    await giveBooks(shop.id)
+    const books = await giveBooksAudit(shop)
+    const trail = await countOf('AuditLog', shop.id)
+    const { id, report } = await testCopyOf(shop)
+
+    expect(report.totals.errors).toBe(0)
+    expect(await booksAuditOf(id)).toBe(0)
+    // The shop's own lines (an invoice, a backup) are copied as before.
+    expect(await countOf('AuditLog', id)).toBe(trail - books)
+    expect(byName(report, 'AuditLog').scanned).toBe(trail - books)
+    expect(report.notCloned.find(n => n.model === 'AuditLog')).toMatchObject({ rows: books })
+    expect((await compareOrgs(shop.id, id)).find(r => r.model === 'AuditLog')).toEqual({ model: 'AuditLog', source: trail - books, target: trail - books })
+    expect(await scanCopyForBooks(shop.id, id)).toEqual({ keepsBooks: true, checked: BOOKS.length + books, copied: {} })
+
+    // A line written after the first copy stays out too, and nothing else moves.
+    await giveBooksAudit(shop)
+    const again = await cloneOrgData({ sourceOrgId: shop.id, targetOrgId: id, execute: true })
+    expect(again.totals).toMatchObject({ inserted: 0, updated: 0, errors: 0 })
+    expect(await booksAuditOf(id)).toBe(0)
+  })
+
+  it('an org that does not keep books is copied with its whole audit trail', async () => {
+    const shop = await realShop('trail')
+    await Org.updateOne({ _id: shop.org._id }, { $unset: { 'settings.accounting.books': 1 } })
+    const books = await giveBooksAudit(shop)
+    const { id, report } = await testCopyOf(shop)
+    expect(await booksAuditOf(id)).toBe(books)
+    expect(await countOf('AuditLog', id)).toBe(await countOf('AuditLog', shop.id))
+    expect(report.notCloned.find(n => n.model === 'AuditLog')).toBeUndefined()
+  })
+
+  it("takes out of a copy only what an earlier copy took of the books, and only when told how many", async () => {
+    const shop = await realShop('purge')
+    await giveBooks(shop.id)
+    const books = await giveBooksAudit(shop)
+    const { id } = await testCopyOf(shop)
+    await keepBooks(shop.id)
+    // What the test org typed in itself is no copy, and stays: an account, and a line of its own trail.
+    await coll('Account').insertOne({ orgId: oid(id), code: '501', name: 'Каса', type: 'asset', balance: 0 })
+    await coll('AuditLog').insertOne({ orgId: oid(id), action: 'create', module: 'accounting', entityType: 'account', entityId: new mongoose.Types.ObjectId(), timestamp: new Date() })
+    const shopTrail = await countOf('AuditLog', id) - books - 1
+    const total = BOOKS.length + books
+    const expected = { ...Object.fromEntries(BOOKS.map(m => [m, 1])), AuditLog: books }
+    expect((await scanCopyForBooks(shop.id, id)).copied).toEqual(expected)
+    const before = await fingerprint(shop.id)
+
+    const dry = await purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: false })
+    expect(dry).toEqual({ keepsBooks: true, execute: false, checked: total, found: expected, deleted: 0 })
+    expect((await scanCopyForBooks(shop.id, id)).copied).toEqual(expected)
+
+    // An execute that is not told the count, or is told another, deletes nothing.
+    expect(((await captureRejection(purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: true }))) as OrgCloneError).code).toBe('expect_required')
+    expect(((await captureRejection(purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: true, expect: total - 1 }))) as OrgCloneError).code).toBe('count_changed')
+    expect((await scanCopyForBooks(shop.id, id)).copied).toEqual(expected)
+
+    const done = await purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: true, expect: total })
+    expect(done).toMatchObject({ execute: true, found: expected, deleted: total })
+    expect((await scanCopyForBooks(shop.id, id)).copied).toEqual({})
+    expect(await countOf('Account', id)).toBe(1)
+    expect(await booksAuditOf(id)).toBe(1)
+    expect(await countOf('AuditLog', id)).toBe(shopTrail + 1)
+    expect(await fingerprint(shop.id)).toEqual(before)
+
+    // A second run finds nothing, and a sync brings none of it back.
+    expect((await purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: true, expect: 0 })).deleted).toBe(0)
+    await cloneOrgData({ sourceOrgId: shop.id, targetOrgId: id, execute: true })
+    expect((await scanCopyForBooks(shop.id, id)).copied).toEqual({})
+    // Never from a copy into its real org, nor for an org that keeps no books.
+    expect(((await captureRejection(purgeCopiedBooks({ sourceOrgId: id, targetOrgId: shop.id, execute: true, expect: 0 }))) as OrgCloneError).code).toBe('target_not_dev')
+    await Org.updateOne({ _id: shop.org._id }, { $unset: { 'settings.accounting.books': 1 } })
+    expect(await purgeCopiedBooks({ sourceOrgId: shop.id, targetOrgId: id, execute: true, expect: 0 })).toEqual({ keepsBooks: false, execute: true, checked: 0, found: {}, deleted: 0 })
+  })
+
+  it('purge-books on the command line: the dry run names the count, an execute needs it, and takes one pair', async () => {
+    const shop = await realShop('purgecli')
+    const books = await giveBooksAudit(shop)
+    const { id } = await testCopyOf(shop)
+    await keepBooks(shop.id)
+    const copy: any = await Org.findById(id).lean().exec()
+    const REPO = join(import.meta.dir, '..', '..', '..', '..')
+    const run = async (args: string[]) => {
+      const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'org-clone.ts'), ...args], {
+        cwd: REPO, env: { ...process.env, MONGODB_URI: testDbUri() }, stdout: 'pipe', stderr: 'pipe',
+      })
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+      return { code, out: out + err }
+    }
+    const pair = ['--source', shop.org.slug, '--target', copy.slug]
+
+    const leaks = await run(['leaks', '--pairs', `${shop.org.slug}:${copy.slug}`])
+    expect(leaks.code).toBe(1)
+    expect(leaks.out).toContain(`    AuditLog: ${books}`)
+
+    const dry = await run(['purge-books', ...pair])
+    expect(dry.code).toBe(0)
+    expect(dry.out).toContain('DRY RUN: nothing was deleted')
+    expect(dry.out).toContain(`    AuditLog: ${books}`)
+    expect(dry.out).toContain(`--execute --expect ${books}`)
+    expect(await booksAuditOf(id)).toBe(books)
+
+    const unguarded = await run(['purge-books', ...pair, '--execute'])
+    expect(unguarded.code).toBe(1)
+    expect(unguarded.out).toContain('--expect')
+    const wrong = await run(['purge-books', ...pair, '--execute', '--expect', String(books + 1)])
+    expect(wrong.code).toBe(1)
+    expect(wrong.out).toContain('[count_changed]')
+    const two = await run(['purge-books', '--pairs', `${shop.org.slug}:${copy.slug},${shop.org.slug}:${copy.slug}`, '--execute', '--expect', String(books)])
+    expect(two.code).toBe(1)
+    expect(await booksAuditOf(id)).toBe(books)
+
+    const real = await run(['purge-books', ...pair, '--execute', '--expect', String(books)])
+    expect(real.code).toBe(0)
+    expect(real.out).toContain(`deleted ${books} of ${books}`)
+    expect(await booksAuditOf(id)).toBe(0)
+    expect((await run(['leaks', '--pairs', `${shop.org.slug}:${copy.slug}`])).code).toBe(0)
   })
 })
 

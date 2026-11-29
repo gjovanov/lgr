@@ -240,7 +240,8 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 - ⚠ **Never copied** (`policy.ts#NEVER_CLONED`, and `org-clone.flow.test.ts` makes every model with an `orgId` take a
   side): the file store (files, documents, archives, backups; owner's rule), fiscal devices and workstations, enrolled
   desktops, invites, mail logs, inboxes, credentials. A model added to the app must be listed there or in the test's
-  `CARRIED`, or the test fails: copied by default would be a leak by default.
+  `CARRIED`, or the test fails: copied by default would be a leak by default. An org that keeps a company's books also
+  keeps them out (`policy.ts#booksParts`: the books' models, and the audit trail's accounting and payroll lines, 2026-11-29).
 
 - **Source wins** on a document both orgs hold; a tester's edit of a copied document is overwritten at the next run,
   documents only the test org holds are never touched, a deletion in the real org is not propagated, numbering is
