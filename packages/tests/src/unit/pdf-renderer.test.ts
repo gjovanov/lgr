@@ -170,6 +170,45 @@ async function runningPids(): Promise<Set<number>> {
   return new Set(out.filter(n => Number.isFinite(n) && n > 0))
 }
 
+type Listener = { pid: number; addr: string }
+type PollContext = {
+  baseline: Set<string>
+  preexisting: Set<number>
+  self: number
+  platform: string
+  /** The pid-0 listeners the poll before saw (its `pidZero`). */
+  lastPidZero: Set<string>
+}
+
+/**
+ * One poll of the socket table, judged: the listeners that count against the render, and the
+ * pid-0 ones this poll saw, for the next poll's `lastPidZero`.
+ */
+function judgePoll(poll: Listener[], ctx: PollContext): { found: string[]; pidZero: Set<string> } {
+  const found: string[] = []
+  const pidZero = new Set<string>()
+  for (const s of poll) {
+    const key = `${s.pid} ${s.addr}`
+    if (ctx.baseline.has(key)) continue
+    if (s.pid === 0) {
+      // Windows lists some listeners with pid 0, the kernel's own, and on a busy machine they come
+      // and go on the LAN and VPN addresses during a render. Neither this process nor Chrome is ever
+      // pid 0 there.
+      if (ctx.platform === 'win32') continue
+      // On Linux pid 0 means "a process we may not read", which a sandboxed Chrome could be, so it
+      // counts, but only when the poll before saw it too (#990). The probe reads /proc/net before it
+      // walks /proc/<pid>/fd, so another test's short-lived server that closes between the two reads
+      // keeps pid 0 for that one poll. A LISTEN socket leaves /proc/net when its last fd closes:
+      // a listener gone by the next poll was not open for the render, and Chrome's lives as long as
+      // the browser does.
+      pidZero.add(key)
+      if (!ctx.lastPidZero.has(key)) continue
+    }
+    if (s.pid === ctx.self || !ctx.preexisting.has(s.pid)) found.push(`pid ${s.pid} listening on ${s.addr}`)
+  }
+  return { found, pidZero }
+}
+
 /**
  * Render, and report every socket that started listening meanwhile and belongs to this process
  * or to a process that did not exist before the render (Chrome and its helpers).
@@ -185,20 +224,14 @@ async function listenersDuringRender(render: () => Promise<unknown>): Promise<st
   const preexisting = await runningPids()
   const baseline = new Set((await listeningSockets()).map(s => `${s.pid} ${s.addr}`))
   const seen = new Set<string>()
+  let lastPidZero = new Set<string>()
   let done = false
   const rendering = render().finally(() => { done = true })
   try {
     while (!done) {
-      for (const s of await listeningSockets()) {
-        const key = `${s.pid} ${s.addr}`
-        if (baseline.has(key)) continue
-        // Windows lists some listeners with pid 0, the kernel's own, and on a busy machine they come
-        // and go on the LAN and VPN addresses during a render. Neither this process nor Chrome is ever
-        // pid 0 there. (On Linux pid 0 means "a process we may not read", which a sandboxed Chrome
-        // could be, so it still counts.)
-        if (s.pid === 0 && process.platform === 'win32') continue
-        if (s.pid === process.pid || !preexisting.has(s.pid)) seen.add(`pid ${s.pid} listening on ${s.addr}`)
-      }
+      const poll = judgePoll(await listeningSockets(), { baseline, preexisting, self: process.pid, platform: process.platform, lastPidZero })
+      for (const f of poll.found) seen.add(f)
+      lastPidZero = poll.pidZero
       // Yield: Puppeteer drives Chrome through this same event loop.
       await new Promise(r => setTimeout(r, 10))
     }
@@ -225,6 +258,49 @@ describe('rendering serves nothing (FR-20.25, AC 10)', () => {
     const found = await listenersDuringRender(() => mdToPdfPageDom(invoice.html, { css: invoice.css }))
     expect(found.length).toBeGreaterThan(0)
   }, RENDER_TIMEOUT)
+})
+
+describe('the probe judges each poll of the socket table (#990)', () => {
+  // 4242 and 5151 ran before the render (another test's worker, mongod); 1000 is this process.
+  const linux: PollContext = {
+    baseline: new Set(['4242 127.0.0.1:27017']),
+    preexisting: new Set([4242, 5151]),
+    self: 1000,
+    platform: 'linux',
+    lastPidZero: new Set(),
+  }
+  const twoPolls = (ctx: PollContext, first: Listener[], second: Listener[]) =>
+    judgePoll(second, { ...ctx, lastPidZero: judgePoll(first, ctx).pidZero }).found
+
+  it('a pid-0 listener one poll sees came and went between the two reads: it does not count', () => {
+    expect(judgePoll([{ pid: 0, addr: '[::]:45977' }], linux).found).toEqual([])
+    expect(twoPolls(linux, [{ pid: 0, addr: '[::]:45977' }], [])).toEqual([])
+  })
+
+  it('a pid-0 listener two polls in a row see counts: a process we may not read, such as a sandboxed Chrome', () => {
+    expect(twoPolls(linux, [{ pid: 0, addr: '[::]:45977' }], [{ pid: 0, addr: '[::]:45977' }]))
+      .toEqual(['pid 0 listening on [::]:45977'])
+  })
+
+  it('a pid-0 listener whose owner the next poll reads is that process\'s, judged as such', () => {
+    expect(twoPolls(linux, [{ pid: 0, addr: '[::]:45977' }], [{ pid: 5151, addr: '[::]:45977' }])).toEqual([])
+    expect(twoPolls(linux, [{ pid: 0, addr: '[::]:45977' }], [{ pid: 7777, addr: '[::]:45977' }]))
+      .toEqual(['pid 7777 listening on [::]:45977'])
+  })
+
+  it('this process and a new one count from the first poll; the baseline and an older process never', () => {
+    expect(judgePoll([
+      { pid: 7777, addr: '127.0.0.1:9222' },
+      { pid: 1000, addr: '0.0.0.0:3000' },
+      { pid: 4242, addr: '127.0.0.1:27017' },
+      { pid: 5151, addr: '0.0.0.0:8080' },
+    ], linux).found).toEqual(['pid 7777 listening on 127.0.0.1:9222', 'pid 1000 listening on 0.0.0.0:3000'])
+  })
+
+  it('on Windows pid 0 is the kernel\'s, and never counts', () => {
+    const windows = { ...linux, platform: 'win32' }
+    expect(twoPolls(windows, [{ pid: 0, addr: '10.0.0.5:5357' }], [{ pid: 0, addr: '10.0.0.5:5357' }])).toEqual([])
+  })
 })
 
 // ── It still makes a document ──────────────────────────────────────────────────────────────
