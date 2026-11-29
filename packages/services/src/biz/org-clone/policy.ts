@@ -50,7 +50,9 @@ export const NEVER_CLONED: Readonly<Record<string, string>> = {
  *
  * Applied by the SOURCE's mode, read fresh on every run. An org that keeps its own books the ordinary
  * way (a demo org with entries LGR posted) is copied exactly as before. What a copy already holds is
- * never deleted by a sync, so the policy must be deployed before the first books reach a store org.
+ * never deleted by a sync, so the policy must be deployed before the first books reach a store org;
+ * what an earlier copy took anyway is taken out by `purgeCopiedBooks` (`org-clone.ts purge-books`).
+ * The books' own audit entries are left out with them (`BOOKS_AUDIT_MODULES`).
  * Contacts stay carried: a store's customers and suppliers are the shop's, whoever made the card. So
  * do fiscal years and periods: they are the calendar, not the ledger, and a store's own years, typed
  * in before it kept books, were copied long ago. Counted as books, they would read as a leak.
@@ -84,12 +86,50 @@ export const BOOKS_NEVER_CLONED: Readonly<Record<string, string>> = {
   VatRegisterEntry: "the company's books: its VAT registers",
 }
 
+/**
+ * The books' own lines in an audit trail that is otherwise copied: what the accounting and the payroll of an org that
+ * keeps books write about themselves. They are the books as much as the rows they are about: an entry corrected by hand
+ * names the amounts it changed, a group's cost override the unit cost and the reason typed, a payroll reveal the run it
+ * opened and the reason typed. Taken by module, so an entry those modules start writing later is the books' too. The
+ * rest of the trail (the shop's documents, its stock, who signed in) is the shop's, and is copied as before.
+ */
+export const BOOKS_AUDIT_MODULES: readonly string[] = ['accounting', 'payroll']
+
+/** One part of the company's books, as rows of one model: all of them (`filter` empty), or the ones `filter` picks. */
+export interface BooksPart {
+  model: string
+  filter: Readonly<Record<string, unknown>>
+  reason: string
+}
+
 /** Whether an org keeps a legal entity's books, its own or a share of a split (FR-25 §3.1, R7). */
 export const keepsBooks = (org: { settings?: any } | null | undefined): boolean => org?.settings?.accounting?.books?.mode === 'books'
 
 /** What a copy of `source` never holds, and why: `NEVER_CLONED`, and the books when it keeps them. */
 export function neverClonedFor(source: { settings?: any } | null | undefined): Readonly<Record<string, string>> {
   return keepsBooks(source) ? { ...NEVER_CLONED, ...BOOKS_NEVER_CLONED } : NEVER_CLONED
+}
+
+/**
+ * The company's books, part by part, as a copy of `source` never holds them (none for an org that does not keep books):
+ * every row of each `BOOKS_NEVER_CLONED` model, and the audit entries of its accounting and payroll
+ * (`BOOKS_AUDIT_MODULES`). What `scanCopyForBooks` looks for in a copy, and what `purgeCopiedBooks` takes out of one.
+ */
+export function booksParts(source: { settings?: any } | null | undefined): BooksPart[] {
+  if (!keepsBooks(source)) return []
+  return [
+    ...Object.entries(BOOKS_NEVER_CLONED).map(([model, reason]) => ({ model, filter: {}, reason })),
+    { model: 'AuditLog', filter: { module: { $in: [...BOOKS_AUDIT_MODULES] } }, reason: "the company's books: the audit trail of its accounting and payroll" },
+  ]
+}
+
+/**
+ * The rows of a carried model that a copy of `source` takes, as a filter on the source's rows: all of them (`{}`), less
+ * any part of the books that model holds (`booksParts`). A model that is the books' whole is never read at all.
+ */
+export function carriedRows(model: string, source: { settings?: any } | null | undefined): Record<string, unknown> {
+  const parts = booksParts(source).filter(p => p.model === model && Object.keys(p.filter).length)
+  return parts.length ? { $nor: parts.map(p => ({ ...p.filter })) } : {}
 }
 
 /**

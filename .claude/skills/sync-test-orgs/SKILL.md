@@ -25,6 +25,11 @@ its header for the rules); the daily run is the CronJob `lgr-org-sync` in lgr-de
   owner's 2026-11-09 rule), fiscal devices and workstations, enrolled desktops and their keys, invites,
   mail logs, inboxes, sign-in credentials, sealed personal data (a source holding it is refused, unless it keeps
   books: a books org's payroll is never copied, so its key holds nothing the copy would carry).
+- **Never copied from an org that keeps a company's books** (`policy.ts#booksParts`, FR-25 R7): its books
+  (`BOOKS_NEVER_CLONED`: the ledger, chart, analytics, VAT files, fixed assets, posting rules and group maps), its
+  payroll, and the books' own lines of its audit trail (every entry under the `accounting` or `payroll` module,
+  `BOOKS_AUDIT_MODULES`). The rest of its trail is copied. `purge-books` (below) takes out what a sync copied
+  before a rule like this existed: a sync never deletes.
 - **People:** a membership already in the test org is matched by WHO it is (the identity), not copied
   twice; a permission set or a role by name; an enabled app by app (the app creates those rows itself the first time
   anyone opens the hub, so a copy made right after a reset meets them). A membership the copy adds arrives **switched off**, except an admin's on the first copy
@@ -66,6 +71,19 @@ copies named real-org ids inside tags and audit text).
 Run it on the real copies (the recipe below) after any change to `remap.ts`, a new model with an `orgId`, a new
 `NEVER_CLONED` entry, or whenever a copy looks wrong. A hit is a bug in the rewrite: fix `remap.ts`, `sync --execute`
 (it rewrites exactly the documents whose copy differs), then run `leaks` again.
+
+For a real org that keeps books it also prints "the company's books: N rows of the real org looked for in the copy:
+M copied", with the model of each copy (the audit trail's lines show as `AuditLog`). M is 0 unless a sync copied them
+before the policy left them out; then take them out, one pair at a time:
+
+```bash
+bun scripts/org-clone.ts purge-books --pairs regal-pz:test-regal-pz,regal-sf:test-regal-sf     # dry run: the count per pair
+bun scripts/org-clone.ts purge-books --source regal-pz --target test-regal-pz --execute --expect <that count>
+```
+
+It deletes only the copies (each found under the id its copy carries), never what the test org made itself; the real
+org keeps every one. An execute that is not given the count, is given another, or is given two pairs deletes nothing.
+Run `leaks` again after: it must say `0 copied`.
 
 ## Run it against production
 

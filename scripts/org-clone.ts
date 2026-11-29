@@ -14,7 +14,15 @@
  *       Exit 1 if any does. It walks every collection on its own rule, not the engine's: run it on the real
  *       copies after a change to the rewrite (`remap.ts`), a new model with an `orgId`, or a doubt.
  *       For a real org that keeps a company's books (FR-25 R7) it also looks for a copy of any row of
- *       them in the test org, which the first check cannot see (a copy names nothing of the real org).
+ *       them in the test org, which the first check cannot see (a copy names nothing of the real org):
+ *       the rows of the books' models, and the books' own lines of the audit trail.
+ *
+ *   bun scripts/org-clone.ts purge-books --pairs regal-pz:test-regal-pz,regal-sf:test-regal-sf
+ *   bun scripts/org-clone.ts purge-books --source regal-pz --target test-regal-pz --execute --expect <n>
+ *       takes out of a copy what `leaks` counts as a copy of the books: rows a sync made before the
+ *       policy left them out (a sync never deletes them). Only the copies are touched, never what the
+ *       test org made itself, and the real org keeps every one. A dry run prints the count per pair; an
+ *       execute takes ONE pair and the count it prints (--expect), and refuses when the copy holds another.
  *
  *   bun scripts/org-clone.ts mark   --org regal-pz --env prod [--execute]
  *       the PROD / DEV badge beside an org's name (`settings.environment`)
@@ -54,12 +62,13 @@ import {
   convertToTestOrg,
   createTestOrgFrom,
   markOrgEnvironment,
+  purgeCopiedBooks,
   resetOrgData,
   scanCopyForBooks,
   scanCopyForLeaks,
   type CloneReport,
 } from '../packages/services/src/biz/org-clone/clone.service.js'
-import { BOOKS_NEVER_CLONED, keepsBooks } from '../packages/services/src/biz/org-clone/policy.js'
+import { booksParts } from '../packages/services/src/biz/org-clone/policy.js'
 import { buildBundle, verifyBundle } from '../packages/services/src/biz/backup/backup-bundle.service.js'
 
 const argv = process.argv.slice(2)
@@ -132,13 +141,15 @@ async function main(): Promise<number> {
       out(`\n${p.source} (${s.settings?.environment ?? 'unmarked'}) vs ${p.target} (${t.settings?.environment ?? 'unmarked'})`)
       out('model'.padEnd(24) + 'real'.padStart(10) + 'copy'.padStart(10))
       for (const r of await compareOrgs(String(s._id), String(t._id))) out(r.model.padEnd(24) + String(r.source).padStart(10) + String(r.target).padStart(10) + (r.target < r.source ? '   <- behind' : ''))
-      if (keepsBooks(s)) {
+      const parts = booksParts(s)
+      if (parts.length) {
         // Never copied: the copy's count is what the test org keeps of its own. `leaks` says whether any is a copy.
         out(`the company's books (${p.source} keeps them), never copied:`)
-        for (const name of Object.keys(BOOKS_NEVER_CLONED)) {
-          const coll = mongoose.models[name]!.collection
-          const [real, copy] = await Promise.all([coll.countDocuments({ orgId: s._id }), coll.countDocuments({ orgId: t._id })])
-          if (real || copy) out(name.padEnd(24) + String(real).padStart(10) + String(copy).padStart(10))
+        for (const part of parts) {
+          const coll = mongoose.models[part.model]!.collection
+          const [real, copy] = await Promise.all([coll.countDocuments({ ...part.filter, orgId: s._id }), coll.countDocuments({ ...part.filter, orgId: t._id })])
+          const label = Object.keys(part.filter).length ? `${part.model} (books)` : part.model
+          if (real || copy) out(label.padEnd(24) + String(real).padStart(10) + String(copy).padStart(10))
         }
       }
     }
@@ -171,6 +182,44 @@ async function main(): Promise<number> {
     }
     out(leaking ? 'LEAKS FOUND' : failed ? 'NOT CHECKED' : 'NO LEAKS')
     return leaking || failed ? 1 : 0
+  }
+
+  if (command === 'purge-books') {
+    const list = pairs()
+    const raw = value('expect')
+    if (execute && list.length !== 1) fail('an execute takes ONE pair (--source and --target) and its count (--expect <n>)')
+    if (execute && (raw === undefined || !/^\d+$/.test(raw))) fail('--execute needs --expect <n>: the count the dry run printed')
+    let failed = 0
+    for (const p of list) {
+      try {
+        const [s, t] = [await orgBySlug(p.source), await orgBySlug(p.target)]
+        if (execute) await assertScriptHome(t._id, p.target)
+        const report = await purgeCopiedBooks({
+          sourceOrgId: String(s._id), targetOrgId: String(t._id), execute, expect: raw === undefined ? undefined : Number(raw), log: say,
+        })
+        const total = Object.values(report.found).reduce((a, b) => a + b, 0)
+        out(`\n${p.source} -> ${p.target}${execute ? '' : '   DRY RUN: nothing was deleted'}`)
+        if (!report.keepsBooks) {
+          out(`${p.source} keeps no company's books: nothing to take out`)
+          continue
+        }
+        out(`the company's books: ${report.checked} rows of the real org looked for in the copy: ${total} copied`)
+        for (const [model, n] of Object.entries(report.found)) out(`    ${model}: ${n}`)
+        if (!execute) {
+          if (total) out(`to take them out: purge-books --source ${p.source} --target ${p.target} --execute --expect ${total}`)
+          continue
+        }
+        out(`deleted ${report.deleted} of ${total}; the real org keeps every one of them`)
+        if (report.deleted !== total) {
+          failed++
+          console.error(`${p.source} -> ${p.target}: ${total - report.deleted} were gone before the delete reached them`)
+        }
+      } catch (e: any) {
+        failed++
+        console.error(`${p.source} -> ${p.target}: ${e instanceof OrgCloneError ? `[${e.code}] ` : ''}${e?.message ?? e}`)
+      }
+    }
+    return failed ? 1 : 0
   }
 
   if (command === 'mark') {
@@ -276,7 +325,7 @@ async function main(): Promise<number> {
     return failures ? 1 : 0
   }
 
-  return fail('commands: status | leaks | mark | create | convert | reset | sync   (see the header of scripts/org-clone.ts)', 2)
+  return fail('commands: status | leaks | purge-books | mark | create | convert | reset | sync   (see the header of scripts/org-clone.ts)', 2)
 }
 
 let code = 1

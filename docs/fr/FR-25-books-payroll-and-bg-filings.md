@@ -1248,8 +1248,9 @@ Built: `services/biz/accounting-books/shadow-nightly.service.ts`, the scheduler 
   register, the other 24 and 24, with no reversal in either. A dry run of the same night afterwards planned nothing in
   either store (0 to post, repost or reverse, within the bound), and the settlement backlog was 0 in both. The audit
   rows are the night's record, because its log lines went with the pods a later deploy replaced at 03:14Z. Each store's
-  test copy holds a copy of its row too: the test-org sync copies the audit trail but never the entries, so a test copy
-  shows a night that did not run there.
+  test copy then held a copy of its row too, as the test-org sync copied the whole audit trail but never the entries.
+  Since 2026-11-29 a books org's copy leaves the accounting and payroll lines of its trail out, like the books, and
+  `org-clone.ts purge-books` takes out the copies an earlier sync made.
 
 ### R4, slice 1: the pairing count, as built
 
