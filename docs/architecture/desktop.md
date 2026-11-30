@@ -228,6 +228,13 @@ Linux.
 **When it installs** (`update.rs`):
 - at once when the till is free. While it is in use (a fiscal command in flight, or one in the
   last 10 minutes) the install is deferred, and the eighth attempt goes through anyway.
+- ⚠ **The force-through overrides "a command ran recently", never "a command is running"**
+  (lgr#1000). Every path (the Install button, the loop's check, a promise) passes `decide` whether
+  a command is in flight (`BridgeState::is_busy`), and in flight it defers at any count. Right
+  before the installer replaces the app, `install.rs` gives the bridge a quit's bounded wait
+  (`wait_until_idle`, 10 s); a command still running then stops the install
+  (`fiscal_command_in_flight`, which a promise retries). Up to 0.1.15 only the promise checked,
+  and the button's or the loop's eighth attempt could restart a till mid-command.
 - ⚠ **A deferral is a promise the shell keeps** (lgr#976). It is kept in `update-request.json`,
   beside the crash-loop record `update-state.json`. The update loop's 15 s tick carries it out,
   with automatic updates on or off, and never while a command is in flight. The Overview shows it
@@ -249,15 +256,14 @@ Linux.
 
 FR-14's follow-ups, moved out of [#150](https://github.com/gjovanov/lgr/issues/150) on 2026-11-30:
 - crash-loop rollback: [#999](https://github.com/gjovanov/lgr/issues/999);
-- the first real self-update: a forced update can land on a fiscal command in flight
-  ([#1000](https://github.com/gjovanov/lgr/issues/1000)); the Mac self-update
+- the first real self-update: the Mac self-update
   ([#1001](https://github.com/gjovanov/lgr/issues/1001)); the unattended N-1 → N update is left to
   the lane of [gjovanov/lgr-deploy#145](https://github.com/gjovanov/lgr-deploy/pull/145) on the
   first release after 0.1.15;
 - install scopes: the corporate lane, AppLocker and the standard-user MSI
   ([gjovanov/lgr-deploy#148](https://github.com/gjovanov/lgr-deploy/issues/148));
-- macOS and Linux parity: [#1001](https://github.com/gjovanov/lgr/issues/1001); an OS key store in
-  place of the `0600` file has no issue yet;
+- macOS and Linux parity, an OS key store in place of the `0600` file among it:
+  [#1001](https://github.com/gjovanov/lgr/issues/1001);
 - fiscal receipts through the desktop, and a tab refused the port:
   [#451](https://github.com/gjovanov/lgr/issues/451).
 

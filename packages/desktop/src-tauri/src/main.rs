@@ -479,12 +479,14 @@ fn install_update(app: AppHandle, version: String) -> Result<String, String> {
     let state = app.state::<AppState>();
     // FR-14.28 — the bridge is what knows whether the till is in use: a command in flight, or one
     // within `BUSY_WINDOW_SECS`. See `BridgeState::till_state` for why it never reports
-    // `MidReceipt`.
+    // `MidReceipt`. ⚠ And whether one is in flight, which even the force-through never overrides
+    // (lgr#1000).
     let till = state.bridge.till_state();
+    let in_flight = state.bridge.is_busy();
     let origin = update::Origin::Button;
     let p = origin.log_prefix();
 
-    match update::try_install(&app, &running, &version, till, &state.pending, origin) {
+    match update::try_install(&app, &running, &version, till, in_flight, &state.pending, origin) {
         Ok(update::UpdateAction::Install) => Ok("installing".into()),
         Ok(update::UpdateAction::Defer) => {
             // ⚠ In the log as well as on the screen: whoever reads a till's log afterwards has to see
@@ -593,8 +595,9 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
     let Some(req) = st.pending.request() else { return };
     let now = update::now_unix();
     let till = st.bridge.till_state();
+    let in_flight = st.bridge.is_busy();
     let (p, v) = (req.origin.log_prefix(), req.version.as_str());
-    match update::request_step(&req, now, secs_since_start, till, st.bridge.is_busy(), auto_enabled) {
+    match update::request_step(&req, now, secs_since_start, till, in_flight, auto_enabled) {
         update::RequestStep::Wait => {}
         update::RequestStep::Withdraw(reason) => {
             st.pending.withdraw(v, reason, now);
@@ -613,7 +616,7 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
             };
             st.logger.info(&format!("{p}: {v} was deferred {since_min} min ago; {why}"));
             let running = app.package_info().version.to_string();
-            match update::try_install(app, &running, v, till, &st.pending, req.origin) {
+            match update::try_install(app, &running, v, till, in_flight, &st.pending, req.origin) {
                 Ok(update::UpdateAction::Defer) => st.logger.info(&format!(
                     "{p}: {v} deferred again, the till is in use ({}/{})",
                     st.pending.deferrals.count(),
@@ -650,7 +653,8 @@ fn auto_update_once(app: &AppHandle) {
     }
 
     let running = app.package_info().version.to_string();
-    match update::try_install(app, &running, &version, st.bridge.till_state(), &st.pending, update::Origin::Auto) {
+    let (till, in_flight) = (st.bridge.till_state(), st.bridge.is_busy());
+    match update::try_install(app, &running, &version, till, in_flight, &st.pending, update::Origin::Auto) {
         Ok(update::UpdateAction::Defer) => {
             st.logger.info(&format!(
                 "auto-update: {version} deferred, the till is in use ({}/{}); it installs once the till is free",
@@ -1660,15 +1664,8 @@ fn follow_repoint(app: &AppHandle, instruction: &str, name: &str) {
 /// every thread told to stop, so the next process finds the serial ports free.
 fn prepare_exit(app: &AppHandle) {
     let st = app.state::<AppState>();
-    // ⚠ Bounded. "Wait for the bridge" must never become "never quit": a stuck bridge would
-    // otherwise leave a window nobody can close.
-    for _ in 0..100 {
-        if !st.bridge.is_busy() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    if st.bridge.is_busy() {
+    // ⚠ Bounded (`wait_until_idle`): a stuck bridge must not leave a window nobody can close.
+    if !st.bridge.wait_until_idle(bridge::EXIT_WAIT) {
         // ⚠ Said out loud. A receipt cut short by a quit is a fiscal problem somebody has to
         // reconcile against the device's own journal, and the log is where they will look.
         st.logger.warn("quitting while a fiscal command is still in flight: the 10 s wait expired");
