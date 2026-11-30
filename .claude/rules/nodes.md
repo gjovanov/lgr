@@ -969,6 +969,12 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
   still answering after the unlock locks again. Only while the LAN ingress is on (nothing advertises
   otherwise).
 
+- ⚠ **Every resolve is cancelled, the answered ones too** (#784, `advert.rs`). On Windows a
+  `DnsServiceResolve` that has answered goes on running until `DnsServiceResolveCancel`, with
+  thread-pool workers, handles and memory of its own. Each round resolved this master's own advert
+  and left it running: on the soak the supervisor's threads rose after each round, higher each
+  time (16 after 8 h, 86 after 44 h), and its private memory about 0.15 MB an hour.
+
 - ⚠ **A history that went back is RECORDED once** (`noteWentBack`, `repl_orgs.wentBack {at, reason,
   detail}`; reason `mirror_ahead` or the mirror's refusal), and numbering locks with the record,
   never with the sign. The pump sends the refused history again on every new session and lgrai.app

@@ -129,7 +129,7 @@ mod imp {
     use std::ffi::c_void;
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::DNS_REQUEST_PENDING;
+    use windows_sys::Win32::Foundation::{DNS_REQUEST_PENDING, ERROR_CANCELLED};
     use windows_sys::Win32::NetworkManagement::Dns::{
         DnsServiceConstructInstance, DnsServiceDeRegister, DnsServiceFreeInstance, DnsServiceRegister,
         DNS_QUERY_REQUEST_VERSION1, DNS_SERVICE_INSTANCE, DNS_SERVICE_REGISTER_REQUEST,
@@ -314,6 +314,8 @@ mod imp {
 
     #[derive(Default)]
     struct Resolving {
+        /// The instance asked for: an answer for another one is a call left over from an earlier resolve.
+        asked: Mutex<String>,
         done: Mutex<Option<Option<Heard>>>,
         ready: Condvar,
     }
@@ -338,43 +340,76 @@ mod imp {
     }
 
     unsafe extern "system" fn resolved(status: u32, context: *const c_void, instance: *const DNS_SERVICE_INSTANCE) {
-        // SAFETY: `context` is a `Resolving` kept alive while the OS may call (see `leak`).
+        // SAFETY: `context` is `RESOLVING`, which is static.
         let ctx = unsafe { &*(context as *const Resolving) };
         // SAFETY: an instance the OS handed us, or null.
+        let name = (!instance.is_null()).then(|| unsafe { from_wide((*instance).pszInstanceName) });
+        // SAFETY: as above.
         let answer = (status == 0 && !instance.is_null()).then(|| unsafe { read(&*instance) });
-        *ctx.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
-        ctx.ready.notify_all();
         if !instance.is_null() {
             // SAFETY: the callback frees the instance it is handed.
             unsafe { DnsServiceFreeInstance(instance) };
         }
+        // A call left over from an earlier resolve (its cancel, or another answer to it) is not this one's.
+        let asked = ctx.asked.lock().unwrap_or_else(|p| p.into_inner());
+        if status == ERROR_CANCELLED || name.is_some_and(|n| !same_name(&n, &asked)) {
+            return;
+        }
+        drop(asked);
+        let mut done = ctx.done.lock().unwrap_or_else(|p| p.into_inner());
+        if done.is_none() {
+            *done = Some(answer);
+            ctx.ready.notify_all();
+        }
     }
 
+    /// One DNS name, whatever its case and whether it ends with the root's dot.
+    pub(super) fn same_name(a: &str, b: &str) -> bool {
+        a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
+    }
+
+    /// The one context every resolve is handed, for the life of the process, as `BROWSING` is.
+    static RESOLVING: std::sync::LazyLock<Resolving> = std::sync::LazyLock::new(Resolving::default);
+
+    /// Resolves started and not yet cancelled: none once `resolve` returns.
+    pub(super) static RESOLVES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// ⚠ **Every resolve is cancelled, the answered ones too** (#784). One that has answered is still
+    /// running: it keeps thread-pool workers, handles and memory of its own until
+    /// `DnsServiceResolveCancel`. The clone watch resolves this machine's own advert every five
+    /// minutes, so a master gained one such resolve a round, for as long as it ran. Measured on
+    /// Windows 11, six rounds a minute apart: without the cancel the process went from 4 to 8 threads,
+    /// 85 to 95 handles and 1.0 to 1.4 MB private memory, none of it given back; with it, 3 threads,
+    /// 79 handles and 0.9 MB throughout (and no call back after the cancel). On the soak's master the
+    /// supervisor's threads rose after each round, higher each time (16 after 8 h, 86 after 44 h),
+    /// and its private memory about 0.15 MB an hour.
     fn resolve(name: &str) -> Option<Heard> {
-        let ctx = Arc::new(Resolving::default());
+        static ONE_RESOLVE: Mutex<()> = Mutex::new(());
+        let _one = ONE_RESOLVE.lock().unwrap_or_else(|p| p.into_inner());
+        *RESOLVING.asked.lock().unwrap_or_else(|p| p.into_inner()) = name.to_string();
+        *RESOLVING.done.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let mut query = wide(name);
         let request = DNS_SERVICE_RESOLVE_REQUEST {
             Version: DNS_QUERY_REQUEST_VERSION1,
             InterfaceIndex: 0,
             QueryName: query.as_mut_ptr(),
             pResolveCompletionCallback: Some(resolved),
-            pQueryContext: Arc::as_ptr(&ctx) as *mut c_void,
+            pQueryContext: &*RESOLVING as *const Resolving as *mut c_void,
         };
         let mut cancel = DNS_SERVICE_CANCEL { reserved: std::ptr::null_mut() };
-        // SAFETY: the request and its context outlive the call (the context is leaked if it may not).
+        // SAFETY: the request outlives the resolve (it is cancelled below), and its context is static.
         if unsafe { DnsServiceResolve(&request, &mut cancel) } != DNS_REQUEST_PENDING {
             return None;
         }
-        let guard = ctx.done.lock().unwrap_or_else(|p| p.into_inner());
-        let (mut guard, timeout) = ctx.ready.wait_timeout_while(guard, Duration::from_secs(3), |d| d.is_none()).unwrap_or_else(|p| p.into_inner());
-        if timeout.timed_out() {
-            drop(guard);
-            // SAFETY: the handle the resolve gave us.
-            unsafe { DnsServiceResolveCancel(&cancel) };
-            std::mem::forget(ctx.clone());
-            return None;
-        }
-        guard.take().flatten()
+        RESOLVES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let guard = RESOLVING.done.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut guard, _) = RESOLVING.ready.wait_timeout_while(guard, Duration::from_secs(3), |d| d.is_none()).unwrap_or_else(|p| p.into_inner());
+        let answer = guard.take().flatten();
+        drop(guard);
+        // SAFETY: the handle the resolve gave us, answered or not.
+        unsafe { DnsServiceResolveCancel(&cancel) };
+        RESOLVES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        answer
     }
 
     /// The one context every browse is handed, for the life of the process.
@@ -501,6 +536,27 @@ mod tests {
         let heard = browse(Duration::from_millis(200));
         assert!(heard.iter().all(|h| h.instance != "stale"), "{heard:?}");
         assert!(imp::BROWSING.names.lock().unwrap().is_empty(), "what a browse heard is taken, not kept");
+    }
+
+    /// #784: the clone watch resolves this machine's own advert every round, and a resolve that
+    /// answered keeps running until it is cancelled. Every one is cancelled, and its answer still read.
+    #[cfg(windows)]
+    #[test]
+    fn every_resolve_is_cancelled_the_answered_ones_too() {
+        // As `advertise` makes it: the machine's own name, the only one Windows answers for.
+        let machine = crate::front::hostname().unwrap_or_else(|| "lgr-server".into());
+        let instance = instance_label(&format!("lgr-test-784-{}", std::process::id()));
+        let advert = Advert { instance: instance.clone(), host: machine.to_ascii_lowercase(), ip: Ipv4Addr::LOCALHOST, port: 4784, node: "master-test".into(), fingerprint: "sha256:test".into(), boot: "b".into() };
+        let registered = register(&advert);
+        for _ in 0..3 {
+            let heard = browse(Duration::from_secs(3));
+            assert_eq!(imp::RESOLVES_RUNNING.load(std::sync::atomic::Ordering::Relaxed), 0, "a resolve was left running");
+            if registered.is_ok() {
+                assert!(heard.iter().any(|h| h.instance == instance && h.port == 4784), "its own advert is heard and resolved: {heard:?}");
+            }
+        }
+        assert!(imp::same_name("KASA-1._lgr-server._tcp.local.", "kasa-1._lgr-server._tcp.local"));
+        assert!(!imp::same_name("KASA-2._lgr-server._tcp.local", "KASA-1._lgr-server._tcp.local"));
     }
 
     #[test]
