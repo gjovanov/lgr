@@ -8,18 +8,23 @@ import { inflateSync, constants } from 'node:zlib'
  * read through every font's map, one text per font. A word set in one font reads right through that font's map, and
  * the other texts are noise. Spaces are left out of both sides of the comparison: a run can be positioned word by word.
  *
+ * ⚠ Ligatures are read back as their letters (NFKC). DejaVu Sans, the print's font, joins "fi", "fl", "ff", "ffi" and
+ * "ffl" into one glyph, and its ToUnicode entry is the ligature's own character (U+FB01 "ﬁ" …), so "office" read
+ * "oﬃce". A spec's text with such a pair in it (a `Date.now().toString(36)` stamp has one now and then) was then not
+ * found on a PDF that printed it (#992).
+ *
  * Not a PDF parser: it holds for what Chromium writes, and a spec that needs more should not grow this into one.
  */
 export function pdfTexts(bytes: Buffer): string[] {
   const streams = streamsOf(bytes)
   const maps = streams.filter(s => s.includes('begincmap')).map(cmapOf)
   const runs = streams.filter(s => /\bT[Jj]\b/.test(s)).flatMap(s => [...s.matchAll(/<([0-9A-Fa-f\s]+)>/g)].map(m => m[1].replace(/\s+/g, '')))
-  return maps.map(map => runs.map(hex => decode(hex, map)).join(''))
+  return maps.map(map => runs.map(hex => decode(hex, map)).join('').normalize('NFKC'))
 }
 
 /** Whether `text` is printed on the PDF, spaces aside. */
 export function pdfHasText(bytes: Buffer, text: string): boolean {
-  const wanted = text.replace(/\s+/g, '')
+  const wanted = text.normalize('NFKC').replace(/\s+/g, '')
   return pdfTexts(bytes).some(t => t.replace(/\s+/g, '').includes(wanted))
 }
 
