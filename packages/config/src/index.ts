@@ -576,12 +576,12 @@ export const config = {
       ? Number(process.env.DIGEST_CHECK_INTERVAL_MS)
       : 10 * 60 * 1000, // 10 minutes
   },
+  // #994, invoice-number-check.service.ts: the nightly check of the invoices' running numbers. The tick (0 disables it, as .env.test does) and the hour in Sofia
+  invoiceNumberCheck: { checkIntervalMs: numEnv(process.env.INVOICE_NUMBER_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.INVOICE_NUMBER_CHECK_HOUR, 2) },
   shadowSales: { checkIntervalMs: numEnv(process.env.SHADOW_SALES_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.SHADOW_SALES_HOUR, 4) }, // FR-25 R3, shadow-nightly.service.ts: the tick (0 disables it, as .env.test does) and the hour in Sofia
   postings: {
-    /**
-     * FR-29.16: how often the `postings` scheduler retries the journal entries still owed. Every pod runs it (the
-     * posting key decides). 0 disables it; a posting is still tried at once after its commit.
-     */
+    /** FR-29.16: how often the `postings` scheduler retries the journal entries still owed. Every pod runs it (the
+     * posting key decides). 0 disables it; a posting is still tried at once after its commit. */
     drainIntervalMs: process.env.POSTINGS_DRAIN_INTERVAL_MS !== undefined
       ? Number(process.env.POSTINGS_DRAIN_INTERVAL_MS)
       : 60 * 1000,
