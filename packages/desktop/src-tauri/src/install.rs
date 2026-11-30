@@ -421,6 +421,8 @@ pub fn install(
         // mirrors the hub's), refusing equality, downgrades and unparseable versions.
         .version_comparator(|current, remote| update_is_upgrade(&current.to_string(), &remote.version.to_string()))
         .timeout(std::time::Duration::from_secs(300))
+        // Only the log line: the bridge's wait runs before `update.install` (below), where a command
+        // still in flight can stop the install rather than be cut short by the exit (lgr#1000).
         .on_before_exit(move || {
             logger
                 .state::<crate::AppState>()
@@ -447,6 +449,14 @@ pub fn install(
     app.state::<crate::AppState>()
         .logger
         .info(&format!("{log}: {version} verified (minisign + {proven})"));
+
+    // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
+    // installer replaces the app. The decision refused a command in flight, but the download took
+    // time, and a sale may have started since. Unlike a quit, an update past the bound does NOT go
+    // ahead: it is never worth a fiscal command cut short. Not a final error, so a promise retries.
+    if !app.state::<crate::AppState>().bridge.wait_until_idle(crate::bridge::EXIT_WAIT) {
+        return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
+    }
 
     // ⚠ Before the install: on Windows the plugin exits the process from inside it, and an ephemeral
     // desktop restarting into its update must not unregister on the way (`should_unregister`).

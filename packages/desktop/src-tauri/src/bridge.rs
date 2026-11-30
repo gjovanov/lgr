@@ -65,6 +65,10 @@ pub const PING_AFTER: Duration = Duration::from_secs(20);
 /// A hub that has said nothing for this long is gone, whatever the socket says: two pings went
 /// unanswered. Presence waits 75 s (`presence::SILENT_AFTER`); this is the path a cashier waits on.
 pub const SILENT_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a quit, a restart or an update's installer waits for a fiscal command in flight
+/// (FR-14.6, lgr#1000).
+pub const EXIT_WAIT: Duration = Duration::from_secs(10);
 const PING: &str = r#"{"type":"ping"}"#;
 
 /// What the bridge's loop does next, about the link (the commands are the hub's business).
@@ -207,6 +211,22 @@ impl BridgeState {
     /// Is a fiscal command in flight? C08's Quit waits on this (FR-14.6).
     pub fn is_busy(&self) -> bool {
         self.inflight.load(Ordering::SeqCst) > 0
+    }
+
+    /// Wait for the command in flight to finish, at most `bound`. True when nothing is in flight.
+    ///
+    /// ⚠ Bounded. "Wait for the bridge" must never become "never quit": a stuck bridge would
+    /// otherwise leave a window nobody can close. What a caller does past the bound is its own
+    /// rule: a quit goes anyway and says so, an update does not install (lgr#1000).
+    pub fn wait_until_idle(&self, bound: Duration) -> bool {
+        let until = Instant::now() + bound;
+        while self.is_busy() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
     }
 
     /// Seconds since the most recent completed command on any device, if there has been one.
@@ -1330,6 +1350,41 @@ mod tests {
 
         s.inflight.fetch_sub(1, Ordering::SeqCst);
         assert!(!s.is_busy());
+    }
+
+    #[test]
+    fn the_exit_wait_returns_at_once_when_nothing_is_in_flight() {
+        let s = BridgeState::default();
+        let t = Instant::now();
+        assert!(s.wait_until_idle(EXIT_WAIT));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_exit_wait_lets_a_command_in_flight_finish() {
+        // lgr#1000: a command that started just before an update's decision finishes before the
+        // installer replaces the app.
+        let s = Arc::new(BridgeState::default());
+        s.inflight.fetch_add(1, Ordering::SeqCst);
+        let relay = s.clone();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            relay.inflight.fetch_sub(1, Ordering::SeqCst);
+        });
+        assert!(s.wait_until_idle(EXIT_WAIT));
+        assert!(!s.is_busy());
+        done.join().unwrap();
+    }
+
+    #[test]
+    fn the_exit_wait_is_bounded() {
+        // ⚠ A stuck bridge must not hold the caller for ever; it is told the command still runs.
+        let s = BridgeState::default();
+        s.inflight.fetch_add(1, Ordering::SeqCst);
+        let t = Instant::now();
+        assert!(!s.wait_until_idle(Duration::from_millis(300)));
+        assert!(t.elapsed() >= Duration::from_millis(300));
+        assert!(s.is_busy());
     }
 
     #[test]

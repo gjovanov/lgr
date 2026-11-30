@@ -199,6 +199,10 @@ pub fn is_final_error(err: &str) -> bool {
 /// install it would have made is already under way.
 pub const INSTALL_IN_PROGRESS: &str = "install_in_progress";
 
+/// lgr#1000 — the answer of an install whose bridge still carried a fiscal command when the
+/// installer was about to replace the app, past the bounded wait. ⚠ Not final: a promise retries it.
+pub const FISCAL_COMMAND_IN_FLIGHT: &str = "fiscal_command_in_flight";
+
 /// What the loop does with a promise on this tick (lgr#976).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStep {
@@ -521,12 +525,14 @@ pub fn meets_minimum(current: &str, minimum: &str) -> bool {
 ///
 /// What this costs is bounded and worth stating: for the first `MAX_DEFERRALS` attempts `Busy`
 /// defers exactly as `MidReceipt` would, so the difference appears only at the force-through
-/// limit — a till that has deferred seven times AND is mid-receipt at that moment. Closing it
+/// limit — a till that has deferred seven times AND is mid-receipt at that moment, between two of
+/// the receipt's commands (a command in flight is never forced through, lgr#1000). Closing it
 /// needs the hub to TELL the shell a receipt is open, which is a protocol addition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TillState {
     Idle,
-    /// A fiscal command ran within `BUSY_WINDOW_SECS`, or one is in flight.
+    /// A fiscal command ran within `BUSY_WINDOW_SECS`, or one is in flight. ⚠ Which of the two is
+    /// not said here: `decide` and `request_step` take `in_flight` beside it (lgr#1000).
     Busy,
     /// A receipt is open. ⚠ The one state that is never overridden, however many deferrals.
     ///
@@ -546,9 +552,16 @@ pub enum UpdateAction {
 /// ⚠ The force-through counts deferrals, but `MidReceipt` is absolute. A till that has deferred
 /// twenty times and is halfway through a customer's receipt still does not get interrupted —
 /// "never mid-receipt" is what makes the force-through safe at all.
-pub fn decide(state: TillState, deferrals: u32) -> UpdateAction {
+///
+/// ⚠ **So is a command in flight** (lgr#1000). The force-through may override "a command ran
+/// recently", never "a command is running". `Busy` cannot tell the two apart, so the caller says
+/// it, from the predicate `request_step` takes too (`BridgeState::is_busy`). Before, the Install
+/// button and the loop's own check passed `Busy` alone, and their eighth attempt could restart a
+/// till in the middle of a fiscal command.
+pub fn decide(state: TillState, in_flight: bool, deferrals: u32) -> UpdateAction {
     match state {
         TillState::MidReceipt => UpdateAction::Defer,
+        _ if in_flight => UpdateAction::Defer,
         TillState::Idle => UpdateAction::Install,
         TillState::Busy if deferrals >= MAX_DEFERRALS => UpdateAction::Install,
         TillState::Busy => UpdateAction::Defer,
@@ -785,10 +798,11 @@ pub fn try_install(
     running: &str,
     candidate: &str,
     till: TillState,
+    in_flight: bool,
     pending: &Pending,
     origin: Origin,
 ) -> Result<UpdateAction, String> {
-    let outcome = attempt(app, running, candidate, till, pending, origin);
+    let outcome = attempt(app, running, candidate, till, in_flight, pending, origin);
     let now = now_unix();
     match &outcome {
         Ok(UpdateAction::Defer) => pending.promise(candidate, origin, now),
@@ -806,6 +820,7 @@ fn attempt(
     running: &str,
     candidate: &str,
     till: TillState,
+    in_flight: bool,
     pending: &Pending,
     origin: Origin,
 ) -> Result<UpdateAction, String> {
@@ -823,7 +838,7 @@ fn attempt(
         return Err("managed".into());
     }
 
-    match decide(till, pending.deferrals.count()) {
+    match decide(till, in_flight, pending.deferrals.count()) {
         UpdateAction::Defer => {
             pending.deferrals.record();
             Ok(UpdateAction::Defer)
@@ -981,7 +996,7 @@ mod tests {
         let d = Deferrals::default();
         d.target("0.1.15");
         let mut r = req(Origin::Button);
-        assert_eq!(decide(TillState::Busy, d.count()), UpdateAction::Defer); // the press itself
+        assert_eq!(decide(TillState::Busy, false, d.count()), UpdateAction::Defer); // the press itself
         d.record();
         let mut now = T0;
         let mut attempts = 1;
@@ -992,7 +1007,7 @@ mod tests {
                 continue;
             }
             attempts += 1;
-            match decide(TillState::Busy, d.count()) {
+            match decide(TillState::Busy, false, d.count()) {
                 UpdateAction::Defer => {
                     d.record();
                     r.deferred(now);
@@ -1092,6 +1107,9 @@ mod tests {
         for err in ["managed_elsewhere", "offer_changedx", "download_failed: managed", "install_failed: no_update_offered"] {
             assert!(!is_final_error(err), "{err}");
         }
+        // lgr#1000: an install that met a command in flight at the last moment is tried again.
+        assert!(!is_final_error(FISCAL_COMMAND_IN_FLIGHT));
+        assert!(req(Origin::Button).failed(T0, FISCAL_COMMAND_IN_FLIGHT));
     }
 
     #[test]
@@ -1196,16 +1214,16 @@ mod tests {
 
     #[test]
     fn an_idle_till_updates_immediately() {
-        assert_eq!(decide(TillState::Idle, 0), UpdateAction::Install);
+        assert_eq!(decide(TillState::Idle, false, 0), UpdateAction::Install);
     }
 
     #[test]
     fn a_busy_till_defers_until_the_limit() {
         for n in 0..MAX_DEFERRALS {
-            assert_eq!(decide(TillState::Busy, n), UpdateAction::Defer, "at {n}");
+            assert_eq!(decide(TillState::Busy, false, n), UpdateAction::Defer, "at {n}");
         }
-        assert_eq!(decide(TillState::Busy, MAX_DEFERRALS), UpdateAction::Install);
-        assert_eq!(decide(TillState::Busy, MAX_DEFERRALS + 50), UpdateAction::Install);
+        assert_eq!(decide(TillState::Busy, false, MAX_DEFERRALS), UpdateAction::Install);
+        assert_eq!(decide(TillState::Busy, false, MAX_DEFERRALS + 50), UpdateAction::Install);
     }
 
     #[test]
@@ -1213,8 +1231,45 @@ mod tests {
         // ⚠ The rule that makes the force-through safe. However many deferrals have piled up, a
         // customer's receipt is not interrupted.
         for n in [0, MAX_DEFERRALS, MAX_DEFERRALS + 1000] {
-            assert_eq!(decide(TillState::MidReceipt, n), UpdateAction::Defer, "at {n}");
+            for in_flight in [false, true] {
+                assert_eq!(decide(TillState::MidReceipt, in_flight, n), UpdateAction::Defer, "at {n}");
+            }
         }
+    }
+
+    #[test]
+    fn a_command_in_flight_is_never_forced_through() {
+        // ⚠ lgr#1000: the Install button and the loop's check passed `Busy` alone, and at the eighth
+        // attempt `decide` installed it, a fiscal command running or not. The force-through overrides
+        // "a command ran recently", never "a command is running".
+        for n in [0, MAX_DEFERRALS - 1, MAX_DEFERRALS, MAX_DEFERRALS + 1000] {
+            for till in [TillState::Idle, TillState::Busy] {
+                assert_eq!(decide(till, true, n), UpdateAction::Defer, "{till:?} at {n}");
+            }
+        }
+        // The command over, the same count forces it through again.
+        assert_eq!(decide(TillState::Busy, false, MAX_DEFERRALS), UpdateAction::Install);
+    }
+
+    #[test]
+    fn the_force_through_of_every_path_waits_out_a_command_in_flight() {
+        // The button, the loop's check and the promise all reach `decide` through `try_install`.
+        // A deferral that lands on a command in flight at the limit is a promise, and the promise
+        // installs once the command is over, not on it.
+        let d = Deferrals::default();
+        d.target("0.1.15");
+        for _ in 0..MAX_DEFERRALS {
+            d.record();
+        }
+        let mut r = req(Origin::Auto);
+        // The 8th attempt meets a command in flight: deferred, counted, promised.
+        assert_eq!(decide(TillState::Busy, true, d.count()), UpdateAction::Defer);
+        d.record();
+        r.deferred(T0);
+        let retry = T0 + RETRY_AFTER_DEFER_SECS as i64;
+        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, true, true), RequestStep::Wait);
+        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, false, true), RequestStep::Attempt);
+        assert_eq!(decide(TillState::Busy, false, d.count()), UpdateAction::Install);
     }
 
     #[test]
