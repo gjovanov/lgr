@@ -1,8 +1,8 @@
 # LGR Desktop — architecture
 
 **Status:** a **server-mode client**, built. Local mode was removed on 2026-09-29 (FR-14.34).
-What is still open is listed under [Open](#open) and tracked in
-[gjovanov/lgr#150](https://github.com/gjovanov/lgr/issues/150).
+What is still open is listed under [Open](#open), each item with its own issue since
+[gjovanov/lgr#150](https://github.com/gjovanov/lgr/issues/150) closed on 2026-11-30.
 
 Specification: [`docs/fr/FR-14-lgr-desktop-app-server-mode.md`](../fr/FR-14-lgr-desktop-app-server-mode.md)
 · Tracking: [gjovanov/lgr#57](https://github.com/gjovanov/lgr/issues/57)
@@ -247,12 +247,19 @@ Linux.
 
 ## Open
 
-FR-14's follow-ups, in [#150](https://github.com/gjovanov/lgr/issues/150):
-- crash-loop rollback;
-- the first real self-update;
-- install scopes;
-- macOS and Linux parity, including an OS key store in place of the `0600` file;
-- fiscal receipts through the desktop.
+FR-14's follow-ups, moved out of [#150](https://github.com/gjovanov/lgr/issues/150) on 2026-11-30:
+- crash-loop rollback: [#999](https://github.com/gjovanov/lgr/issues/999);
+- the first real self-update: a forced update can land on a fiscal command in flight
+  ([#1000](https://github.com/gjovanov/lgr/issues/1000)); the Mac self-update
+  ([#1001](https://github.com/gjovanov/lgr/issues/1001)); the unattended N-1 → N update is left to
+  the lane of [gjovanov/lgr-deploy#145](https://github.com/gjovanov/lgr-deploy/pull/145) on the
+  first release after 0.1.15;
+- install scopes: the corporate lane, AppLocker and the standard-user MSI
+  ([gjovanov/lgr-deploy#148](https://github.com/gjovanov/lgr-deploy/issues/148));
+- macOS and Linux parity: [#1001](https://github.com/gjovanov/lgr/issues/1001); an OS key store in
+  place of the `0600` file has no issue yet;
+- fiscal receipts through the desktop, and a tab refused the port:
+  [#451](https://github.com/gjovanov/lgr/issues/451).
 
 ## What was removed, and why it is not coming back
 
