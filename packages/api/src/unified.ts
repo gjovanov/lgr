@@ -220,6 +220,8 @@ if (config.front.controlSocket && config.front.secret) {
         audit: (await import('services/biz/audit-log.service')).auditHealth(),
         // FR-29.24: the declared indexes that did not build, guard indexes flagged.
         indexes: (await import('db/indexes/verify')).lastIndexReport(),
+        // #994: the last nightly check of the invoices' stored running numbers in this process, the mismatches only.
+        invoiceNumbers: (await import('services/biz/invoice-number-check.service')).lastInvoiceNumberCheck(),
         // #980: the contract steps a watched update holds, and when they ran after its confirmation.
         migrations: (await import('migrations/start')).startMigrationsHealth(),
         // FR-20.22: what the status page shows. Unknown is never drift 0.
@@ -387,6 +389,13 @@ setTimeout(async () => {
     {
       name: 'shadow-sales', where: 'one', intervalMs: config.shadowSales.checkIntervalMs, immediate: false,
       ...lazy(() => import('services/biz/accounting-books/shadow-nightly.service'), m => m.shadowNightlyTick()),
+    },
+    // #994 (#929 §7.4) — each night (02:00 Sofia), on global and on every master, the invoices' stored running numbers
+    // held against the numbers themselves, for every org homed here. Reads only; a mismatch is logged, audited, kept for
+    // the health and fails the tick. `one`: its audit rows once. No immediate pass: the hour decides.
+    {
+      name: 'invoice-number-check', where: 'one', intervalMs: config.invoiceNumberCheck.checkIntervalMs, immediate: false,
+      ...lazy(() => import('services/biz/invoice-number-check.service'), m => m.invoiceNumberCheckTick()),
     },
     // FR-20.61 (P3-1b, P3-2b) — a master's capture of its own writes: one tailer under a lease, kept
     // running by this tick, and every org homed here captured. It ticks on every master because it

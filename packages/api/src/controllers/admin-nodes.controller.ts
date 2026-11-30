@@ -11,6 +11,7 @@ import { postingHealth } from 'services/biz/postings/posting.service'
 import { auditHealth, recordAuditEntry } from 'services/biz/audit-log.service'
 import { lastIndexReport } from 'db/indexes/verify'
 import { schedulerHealth } from 'services/scheduler/registry'
+import { lastInvoiceNumberCheck } from 'services/biz/invoice-number-check.service'
 
 /**
  * The sys-admin Nodes page's API (FR-20 plan step P2-3a): every master registered with global,
@@ -92,6 +93,8 @@ export const adminNodesController = new Elysia({ prefix: '/admin/nodes' })
         audit: auditHealth(),
         // FR-29.24/.25: the declared indexes that did not build at start, guard indexes flagged.
         indexes: lastIndexReport(),
+        // #994: the last nightly check of the invoices' stored running numbers (this process's, if it ran it).
+        invoiceNumbers: lastInvoiceNumberCheck(),
         schedulers: schedulerHealth().map(s => ({ name: s.name, where: s.where, state: s.state, lastOkAt: s.lastOkAt, failures: s.failures, skippedOverlap: s.skippedOverlap, skippedLease: s.skippedLease, lastError: s.lastError })),
       }
     },

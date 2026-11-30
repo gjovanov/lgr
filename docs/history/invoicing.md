@@ -897,3 +897,26 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   `integration/invoice-number-parts.flow` (every write path, mixed widths, an org not yet backfilled and the migration,
   the cost at 200 and 4 000 invoices, a move), `integration/invoice-number-parts-mirror.flow` (an older master's page),
   `integration/fenced-import.flow`.
+
+## A nightly check that the stored running numbers match the numbers (2026-11-30, #994)
+
+- **What.** `services/biz/invoice-number-check.service.ts`, the scheduler `invoice-number-check` (`where: 'one'`, no
+  pass at start): once a night, in the hour `INVOICE_NUMBER_CHECK_HOUR` (default 2, Sofia) on global and on every
+  master, for every org homed there. Per org and head it holds the highest stored `numberSeq` (read as the allocation
+  reads it, the top of each head in `invoice_number_seq`) against the highest running number `numberPartsOf` reads
+  from the `invoiceNumber`s, the check run once on production after 0024. It also counts the invoices whose stored
+  `numberHead` / `numberSeq` differ from `numberPartsOf(invoiceNumber)` (drifted), and those whose number has a running
+  number but that carry no fields (missing).
+- **Why.** Since #973 the allocation trusts the stored parts. A part that drifts from its number hands out a wrong next
+  number, and nothing else would notice. `scripts/reconcile-sequences.ts` is a hand-run script that skips the
+  continuous series, and a master has no operator.
+- **It repairs nothing**: no invoice, no `Sequence`. A mismatch is logged at error level (heads, counts, up to five
+  document ids), leaves an audit row in the org (`action: 'mismatch'`, system actor `invoice-number-check`, so a
+  master's reaches lgrai.app too), is kept as `invoiceNumbers` in `GET /api/admin/nodes/health` and in a master's
+  control socket `/status` (the process that ran it), and fails the tick (the scheduler's `failures`, `lastError`). A
+  clean org leaves nothing but the night's one summary line. The repair is 0024's walk again, run by a person.
+- **Cost.** Per org one streamed pass over three fields of its invoices, a batch at a time, and one aggregate over
+  `invoice_number_seq` (a key per head). Nothing of it runs at an allocation. `INVOICE_NUMBER_CHECK_INTERVAL_MS`
+  (default 10 minutes) is the tick; 0 turns it off, as `.env.test` does.
+- Tests: `integration/invoice-number-check.flow` (a clean org, a drifted `numberSeq` and `numberHead`, a missing
+  field, two orgs of which one does not match with nothing written, the hour and the failed tick, a master).

@@ -50,6 +50,8 @@ const SAYS_SO: Record<string, string> = {
   'migrations/src/migrations/0024-invoice-number-parts.ts distinct \'orgId\'': 'the orgs to backfill: every invoice gets its running number, whatever its type',
   'migrations/src/migrations/0024-invoice-number-parts.ts find { ...orgFilter, orgId }': 'the same: every invoice of the org, counted, never summed',
   'migrations/src/migrations/0024-invoice-number-parts.ts countDocuments { ...orgFilter, numberHead: null }': 'the invoices still without a running number, counted for the log',
+  // #994: the nightly check of the stored running numbers, which counts no money either.
+  'services/src/biz/invoice-number-check.service.ts find { orgId: oid }': 'every invoice of the org, its number held against its stored running number, never summed',
 }
 
 const READ = /\b(?:Invoice|invoices)\.(find|aggregate|countDocuments|distinct|findAll|findMany|count)\(/g
