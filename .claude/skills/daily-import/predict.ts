@@ -1,8 +1,9 @@
 // predict.ts — read-only: what LGR's stock will look like against the snapshot once a pulled day is booked.
 //
-// Nets PlusMinus's OWN stock operations of the documents in --dir per article (operations[].type 1 = in, 2 = out, on the
-// org's store only; POS receipt lines out), subtracts that from today's (snapshot − LGR) gap, and says which products
-// would still differ. It says 0 before the first write, or it names what is wrong before anything is booked.
+// Nets PlusMinus's OWN stock operations of the documents in --dir per article (operations[].type 1 = in, 2 = out, 4 = a
+// write-off's out, on the org's store only; POS receipt lines out), subtracts that from today's (snapshot − LGR) gap, and
+// says which products would still differ. It says 0 before the first write, or it names what is wrong before anything
+// is booked.
 //
 // Blind spots, each covered by another check of the daily import (daily.ts):
 //   - a line on БЕЗСКЛАД is dropped, because it moved no stock, so a receipt the importer WOULD book shows no residual
@@ -78,7 +79,9 @@ for (const f of readdirSync(dir).filter((f) => /^(invoicem|stokrazp|sklrazp|skli
       if (op.store !== store) continue
       const q = num(op.quantity)
       if (op.type === '1') add(l.item, q, f.replace('.json', ''))
-      else if (op.type === '2') add(l.item, -q, f.replace('.json', ''))
+      // A write-off (sklisk) carries type 4 with a positive quantity: it leaves stock like a sale. Uncounted, every line
+      // of a write-off shows up as a residual the day's booking would not explain.
+      else if (op.type === '2' || op.type === '4') add(l.item, -q, f.replace('.json', ''))
     }
   }
 }
