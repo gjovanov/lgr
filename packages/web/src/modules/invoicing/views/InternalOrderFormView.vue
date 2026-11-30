@@ -363,6 +363,7 @@ import {
 } from '../api/internal-orders'
 import { repeatReservation } from '../api/reservations'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
@@ -567,13 +568,22 @@ function onProductSelected(line: LineRow, product: any) {
 const canAddLines = computed(() => !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value))
 
 const linesRef = ref<HTMLElement>()
-/** Deferred past the article search closing (and a picker dialog handing focus back). */
+/**
+ * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the article search closing (and a
+ * picker dialog handing focus back). Only while the cursor is still where the pick left it (`ui-shared`
+ * `pick-cursor.ts`): on this line's row (its search field or Details button), nowhere, or in Details while it leaves.
+ * A user who has already moved on to another field, the next blank line's search among them, keeps it (#995). The
+ * quantity field says which line it belongs to (`data-line-qty`); its row in the tree is the line's.
+ */
 function focusLineQuantity(idx: number) {
+  if (typeof document === 'undefined') return
   setTimeout(() => {
     const line = form.lines[idx]
     if (!line) return
     const input = linesRef.value?.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(customerLineNodeId(line, idx))}"] input`)
-    if (!input || input.readOnly) return
+    if (!input || input.disabled || input.readOnly) return
+    const row = input.closest('tr')
+    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
     input.focus()
     try { input.select() } catch { /* a number input may refuse select() */ }
   }, 200)
