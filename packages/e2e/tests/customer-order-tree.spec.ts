@@ -8,7 +8,8 @@ import { loginForApp } from './helpers/login'
  * component. What a closed line still says (its figures, what is late), the figures that add up to the panel's
  * summary, + Reserve on a line (from stock, from a supplier order, generate) opening the dialog that already made
  * that reservation for THAT line, a reservation released from its row, the card's state across a reload, a link
- * that names a line (`?line=`), the keyboard, and a quantity of five digits and a price of 9,999.99 read whole.
+ * that names a line (`?line=`), the keyboard, a quantity of five digits and a price of 9,999.99 read whole, and
+ * where the cursor goes after a pick (FR-28.27, #995).
  *
  * Reservations are made, changed and released AT ONCE here (each with its own dialog): nothing on this tree is
  * staged until Save, unlike the supplier order's.
@@ -680,5 +681,93 @@ test.describe('A line\'s price is picked from the article\'s prices, as on an in
     const row = lineRow(page, ordi.lines[0]._id)
     await expect(priceOf(row)).toHaveValue('3', { timeout: 15000 })
     await expect(pickerOf(row)).toHaveCount(0)
+  })
+})
+
+test.describe('After an article is picked (FR-28.27, #995)', () => {
+  // The supplier order's and the invoice's cases of #974 / #975, on the customer order's tree. Until #995 this form
+  // moved the cursor to the line's quantity 200 ms after a pick whatever the person had done meanwhile.
+
+  test('a user who has already moved on to another field keeps the cursor', async ({ page }) => {
+    const api = await session()
+    const w = await world(api, 0)
+    await loginForApp(page)
+    await page.goto('/invoicing/internal-orders/new')
+    const line = page.locator('tr[data-kind="line"]').first()
+    await expect(line).toBeVisible({ timeout: 15000 })
+    const search = line.locator('[data-testid="product-field"] input').first()
+    await search.click()
+    await search.pressSequentially(w.p1.sku, { delay: 20 })
+    const hit = page.locator('.pld-overlay .pld-item').filter({ hasText: w.p1.sku }).first()
+    await expect(hit).toBeVisible({ timeout: 10000 })
+    await hit.click({ force: true })
+    const date = page.getByRole('textbox', { name: 'Issue Date' })
+    await date.focus()
+    await page.waitForTimeout(600) // past the moment the cursor would have been moved
+    await expect(date).toBeFocused()
+    await expect(line.locator('[data-line-qty] input')).not.toBeFocused()
+    await expect(line.locator('[data-line-qty] input')).toHaveValue('1')
+  })
+
+  test('Details: the cursor reaches the first article added while the dialog is still leaving, and a person who moved keeps it', async ({ page }) => {
+    // "Add N articles" focuses that button, and the button keeps the cursor while the dialog runs its leave
+    // transition. In CI the leave (125 ms) is over before the line looks (200 ms after the pick), so it is made to
+    // last 2.5 s, as it did in the field (#933).
+    const api = await session()
+    const w = await world(api, 0)
+    await loginForApp(page)
+    await page.goto('/invoicing/internal-orders/new')
+    await page.addStyleTag({
+      content: '.v-overlay__content.dialog-transition-leave-active { transition: transform 2500ms linear, opacity 2500ms linear !important }'
+        + ' .v-overlay__content.dialog-transition-leave-to { opacity: 0 !important }',
+    })
+    const dialog = page.getByTestId('product-picker')
+    const rows = dialog.locator('.picker-table tbody tr')
+    const lines = page.locator('tr[data-kind="line"]')
+    const qtyOf = (n: number) => lines.nth(n).locator('[data-line-qty] input')
+    const searchOf = (n: number) => lines.nth(n).locator('[data-testid="product-field"] input').first()
+    async function openDetailsFrom(n: number) {
+      await lines.nth(n).getByTestId('product-details').click()
+      await expect(dialog).toBeVisible()
+      await dialog.locator('[data-testid="filter-search"] input').fill(w.ts)
+      await expect(rows).toHaveCount(3, { timeout: 10000 })
+    }
+    await expect(lines).toHaveCount(1, { timeout: 15000 })
+
+    // A click on "Add 2 articles": the cursor is in the first one's quantity while the dialog is on its way out. The
+    // second article's line asks too, finds the cursor in the first one's quantity, and leaves it there.
+    await openDetailsFrom(0)
+    await rows.nth(0).click()
+    await rows.nth(1).click()
+    await dialog.getByTestId('product-picker-add').click()
+    await expect(qtyOf(0)).toBeFocused({ timeout: 1500 })
+    expect(await dialog.count(), 'the dialog is still leaving').toBe(1)
+    // And it stays there once the dialog, and the button that held the cursor, are gone.
+    await expect(dialog).toHaveCount(0, { timeout: 5000 })
+    await expect(qtyOf(0)).toBeFocused()
+    // The two articles, and the blank line the last one opened (FR-22.43).
+    await expect(lines).toHaveCount(3)
+
+    // Enter in Details' search adds the ticked article: that field holds the cursor while the dialog leaves.
+    await openDetailsFrom(2)
+    await rows.nth(2).click()
+    await dialog.locator('[data-testid="filter-search"] input').click()
+    await page.keyboard.press('Enter')
+    await expect(qtyOf(2)).toBeFocused({ timeout: 2000 })
+    await expect(dialog).toHaveCount(0, { timeout: 5000 })
+    await expect(qtyOf(2)).toBeFocused()
+    await expect(lines).toHaveCount(4)
+
+    // FR-28.27: a person who has gone on to a fresh line's search meanwhile keeps the cursor there.
+    await page.getByRole('button', { name: /^add line$/i }).click()
+    await expect(lines).toHaveCount(5)
+    await openDetailsFrom(3)
+    await rows.nth(0).click()
+    await dialog.getByTestId('product-picker-add').click()
+    await searchOf(4).focus()
+    await expect(qtyOf(3)).toHaveValue('1') // the article is on the line
+    await expect(dialog).toHaveCount(0, { timeout: 5000 })
+    await expect(searchOf(4)).toBeFocused()
+    await expect(qtyOf(3)).not.toBeFocused()
   })
 })

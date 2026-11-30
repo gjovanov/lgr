@@ -1,10 +1,11 @@
 /**
- * FR-28.27 (#933, #974): after an article is picked, the cursor goes to its line's quantity only while it is still
- * where the pick left it. A person who has moved on to another field keeps their cursor. One rule for the three forms
- * that move it:
+ * FR-28.27 (#933, #974, #995): after an article is picked, the cursor goes to its line's quantity only while it is
+ * still where the pick left it. A person who has moved on to another field keeps their cursor. One rule for the four
+ * forms that move it:
  * - the stock count's Counted (`InventoryCountFormView#revealLine`, FR-33.6);
  * - an invoicing document's line quantity: invoice, bill, proforma, notes (`document-form/parts/products.ts`);
- * - a supplier order's line quantity (`OrderFormView#focusLineQuantity`).
+ * - a supplier order's line quantity (`OrderFormView#focusLineQuantity`);
+ * - a customer order's line quantity (`InternalOrderFormView#focusLineQuantity`), its line a row of the tree.
  *
  * Where a pick leaves the cursor:
  * - **nowhere** (`<body>`): the field it was in is gone (the count's search field is replaced by a fresh one);
