@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { Resolver } from 'node:dns/promises'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -82,11 +83,27 @@ describe('the label (FR-20.72)', () => {
     expect(await ownDnsRecord('em', zone({ em: { CNAME: ['u123.wl.sendgrid.net'] } }))).toBe('CNAME')
     expect(await ownDnsRecord('m', zone({ m: { MX: [{ exchange: 'mx', priority: 1 }] } }))).toBe('MX')
     expect(await ownDnsRecord('t', zone({ t: { TXT: [['v=spf1 -all']] } }))).toBe('TXT')
-    // A resolver that fails otherwise is not "no record": the approval says so rather than issue.
-    const broken: DnsLookup = { ...zone({}), resolveCname: () => Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })) }
-    let thrown: any = null
-    try { await ownDnsRecord('shop', broken) } catch (e) { thrown = e }
-    expect(thrown?.code).toBe('ETIMEOUT')
+    // A resolver that fails otherwise is not "no record": the zone was not checked, and the approval says so rather
+    // than issue (#1005): 503 `dns_unavailable`, naming DNS's code. A SERVFAIL is one (every server was tried).
+    for (const code of ['ETIMEOUT', 'ECONNREFUSED', 'ESERVFAIL', 'EREFUSED']) {
+      const broken: DnsLookup = { ...zone({}), resolveCname: () => Promise.reject(Object.assign(new Error('down'), { code })) }
+      let thrown: any = null
+      try { await ownDnsRecord('shop', broken) } catch (e) { thrown = e }
+      expect([thrown?.statusCode, thrown?.code, thrown?.message]).toEqual([503, 'dns_unavailable', expect.stringContaining(`(${code})`)])
+    }
+    // The wildcard's probe too: a name of its own whose comparison DNS did not answer is not "differs, so an A record".
+    const probeDown: DnsLookup = {
+      ...zone({ shop: { A: ['10.0.0.9'] } }),
+      resolve4: async name => (name.startsWith('lgr-probe-') ? Promise.reject(Object.assign(new Error('down'), { code: 'ETIMEOUT' })) : ['10.0.0.9']),
+    }
+    let probe: any = null
+    try { await ownDnsRecord('shop', probeDown) } catch (e) { probe = e }
+    expect([probe?.statusCode, probe?.code]).toEqual([503, 'dns_unavailable'])
+    // An error that is not DNS's (no code) is passed on as it is.
+    const odd: DnsLookup = { ...zone({}), resolveMx: () => Promise.reject(new TypeError('not a resolver')) }
+    let passed: any = null
+    try { await ownDnsRecord('shop', odd) } catch (e) { passed = e }
+    expect(passed).toBeInstanceOf(TypeError)
   })
 })
 
@@ -127,6 +144,19 @@ describe('requesting, approving and retiring an address (FR-20.72)', () => {
     expect(await decideAddress(row.id, 'ops@lgr.test', 'refuse', { reason: 'the zone serves harvex itself' })).toMatchObject({ state: 'refused', reason: 'the zone serves harvex itself' })
     // Refused: the org may ask again (for the same label, which the zone would refuse again).
     expect((await addressView(orgId, NOW)).request.ok).toBe(true)
+  })
+
+  it('a zone DNS does not answer for is not issued: 503 dns_unavailable, the request stays, and is approved once DNS answers (#1005)', async () => {
+    const { orgId } = await licensed('quiet-shop')
+    await requestAddress(orgId, 'u1', NOW)
+    const [row] = await listAddresses()
+    const down: DnsLookup = { ...zone({}), resolveCname: () => Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })) }
+    let refused: any = null
+    try { await decideAddress(row.id, 'ops@lgr.test', 'approve', { lookup: down, now: NOW }) } catch (e) { refused = e }
+    expect([refused?.statusCode, refused?.code]).toEqual([503, 'dns_unavailable'])
+    expect((await addressView(orgId, NOW)).address).toMatchObject({ label: 'quiet-shop', state: 'requested' })
+    expect(await activeLabelsOf([orgId])).toEqual([])
+    expect(await decideAddress(row.id, 'ops@lgr.test', 'approve', { lookup: zone({}), now: NOW })).toMatchObject({ state: 'active' })
   })
 
   it('a label is issued once: a rename keeps it, a retired one answers a notice for a year and is never issued again', async () => {
@@ -199,5 +229,24 @@ describe('the routes (P3-4a)', () => {
     ;(config.node as any).role = 'master'
     expect((await call(`/org/${orgId}/address`, adminToken)).status).toBe(404)
     expect((await call('/admin/addresses', opsToken)).status).toBe(404)
+  }, 60_000)
+
+  it('an approval DNS does not answer for says so: 503 dns_unavailable, never a bare 500, and nothing is issued (#1005)', async () => {
+    const { orgId } = await licensed('dark-shop')
+    await requestAddress(orgId, 'u1', NOW)
+    config.backup.sysAdmins.splice(0, config.backup.sysAdmins.length, 'ops@lgr.test')
+    const opsToken = await tokenFor({ id: '6a0000000000000000000009', orgId, role: 'admin', email: 'ops@lgr.test' })
+    const id = (await call('/admin/addresses', opsToken)).json.addresses[0].id
+    // The route asks the real resolver: make it fail the way a global with no route to public DNS sees it.
+    const real = Resolver.prototype.resolveCname
+    ;(Resolver.prototype as any).resolveCname = () => Promise.reject(Object.assign(new Error('queryCname ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+    let res: { status: number; json: any }
+    try {
+      res = await call(`/admin/addresses/${id}/approve`, opsToken, 'POST')
+    } finally {
+      Resolver.prototype.resolveCname = real
+    }
+    expect([res.status, res.json?.code, res.json?.message]).toEqual([503, 'dns_unavailable', expect.stringContaining('(ECONNREFUSED). Try again')])
+    expect((await call('/admin/addresses', opsToken)).json.addresses[0]).toMatchObject({ label: 'dark-shop', state: 'requested' })
   }, 60_000)
 })
