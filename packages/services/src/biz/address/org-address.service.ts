@@ -78,13 +78,25 @@ function publicResolver(): DnsLookup {
   return r
 }
 
-/** None, rather than an error: a name with no such record. */
+/** What DNS says of a name that has no such record (or does not exist at all): the zone was asked, and said none. */
+const NO_SUCH_RECORD = ['ENOTFOUND', 'ENODATA', 'NXDOMAIN']
+
+/**
+ * None, rather than an error: a name with no such record.
+ *
+ * ⚠ A resolver that does not answer is not "none": the zone was NOT checked, and an address is never issued unchecked.
+ * A timeout, a refused connection, or a SERVFAIL (every server tried: the zone could not be resolved or validated) refuses
+ * with 503 `dns_unavailable`, which says to try again, rather than a bare 500 (#1005). An error with no DNS code is not
+ * DNS's: it is passed on.
+ */
 async function answers<T>(q: () => Promise<T[]>): Promise<T[]> {
   try {
     return await q()
   } catch (e: any) {
-    if (['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ESERVFAIL'].includes(e?.code)) return []
-    throw e
+    if (NO_SUCH_RECORD.includes(e?.code)) return []
+    if (typeof e?.code !== 'string') throw e
+    logger.warn({ code: e.code, err: String(e?.message ?? e) }, 'The zone check could not ask DNS: the address is not issued (FR-20.72)')
+    throw new AddressError(503, 'dns_unavailable', `The zone could not be checked: DNS did not answer (${e.code}). Try again in a minute.`)
   }
 }
 
@@ -108,7 +120,7 @@ export async function ownDnsRecord(label: string, lookup: DnsLookup = publicReso
 export type AddressRefusal = LabelProblem | 'no_licence' | 'already' | 'label_taken'
 
 export class AddressError extends Error {
-  constructor(readonly statusCode: 400 | 404 | 409, readonly code: string, message: string) {
+  constructor(readonly statusCode: 400 | 404 | 409 | 503, readonly code: string, message: string) {
     super(message)
   }
 }
@@ -191,7 +203,8 @@ export async function listAddresses() {
 
 /**
  * A sys-admin approves a request (the label is checked again, and so is the zone: a record of its own
- * refuses it) or refuses it, saying why. A refused request frees its label.
+ * refuses it, and so does a zone DNS did not answer for, with 503 `dns_unavailable`: the request stays
+ * requested, to approve again) or refuses it, saying why. A refused request frees its label.
  */
 export async function decideAddress(id: string, by: string, decision: 'approve' | 'refuse', opts: { reason?: string; lookup?: DnsLookup; now?: Date } = {}) {
   if (!isId(id)) throw new AddressError(404, 'not_found', 'No such address')
