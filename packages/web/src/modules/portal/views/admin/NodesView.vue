@@ -113,6 +113,7 @@ import { useI18n } from 'vue-i18n'
 import { VChip } from 'vuetify/components'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
+import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { updateLine } from '../settings/update-line'
 
 /**
@@ -126,6 +127,7 @@ import { updateLine } from '../settings/update-line'
 
 const { t } = useI18n()
 const { alarmText, duration } = useNodeAlarms()
+const { showError } = useSnackbar()
 const items = ref<any[]>([])
 const loading = ref(false)
 const forbidden = ref(false)
@@ -135,12 +137,26 @@ const addresses = ref<any[]>([])
 const addressBusy = ref<string | null>(null)
 const refusing = ref<{ a: any; reason: string } | null>(null)
 const retiring = ref<any | null>(null)
+/**
+ * An action the server refused is said on this page. The client shows a 5xx and a lost network itself and leaves a
+ * 4xx to the page, so until lgr#1005 every 4xx below said nothing: an approval the zone check refused (409
+ * `dns_record`) read as a button that did nothing. Only a 4xx is shown here, as a second error would queue behind
+ * the client's (FR-31.8). The list is read again: a refusal may be that it moved (approved meanwhile, retired).
+ */
+async function refused(e: any) {
+  const status: number | undefined = e?.response?.status
+  if (!status || status === 401) return
+  if (status < 500) showError(e.response.data?.message || t('common.operationFailed'))
+  await load()
+}
 async function decide(a: any, decision: 'approve' | 'refuse', reason?: string) {
   refusing.value = null
   addressBusy.value = a.id
   try {
     await httpClient.post(`/admin/addresses/${a.id}/${decision}`, decision === 'refuse' ? { reason } : {})
     await load()
+  } catch (e) {
+    await refused(e)
   } finally {
     addressBusy.value = null
   }
@@ -151,6 +167,8 @@ async function retire(a: any) {
   try {
     await httpClient.post(`/admin/addresses/${a.id}/retire`)
     await load()
+  } catch (e) {
+    await refused(e)
   } finally {
     addressBusy.value = null
   }
@@ -209,13 +227,21 @@ function heldText(o: any): string {
 
 /** The runbook's step after a disaster-recovery restore: how many it would hold, then hold them. */
 async function askRestoreHold() {
-  const { data } = await httpClient.get('/admin/nodes/held/after-restore')
-  asking.value = { o: null, adopt: false, restore: Number(data.held ?? 0) }
+  try {
+    const { data } = await httpClient.get('/admin/nodes/held/after-restore')
+    asking.value = { o: null, adopt: false, restore: Number(data.held ?? 0) }
+  } catch (e) {
+    await refused(e)
+  }
 }
 async function holdAll() {
   asking.value = null
-  await httpClient.post('/admin/nodes/held/after-restore')
-  await load()
+  try {
+    await httpClient.post('/admin/nodes/held/after-restore')
+    await load()
+  } catch (e) {
+    await refused(e)
+  }
 }
 
 /** Release (lgrai.app's record stands) or adopt the server's newer record, once asked. */
@@ -225,6 +251,8 @@ async function settle(o: any, adopt: boolean) {
   try {
     await httpClient.post(`/admin/nodes/held/${o.orgId}/release`, { adopt })
     await load()
+  } catch (e) {
+    await refused(e)
   } finally {
     settling.value = null
   }
