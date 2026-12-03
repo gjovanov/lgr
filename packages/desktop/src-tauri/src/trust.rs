@@ -850,7 +850,7 @@ mod tests {
         let stored = crate::enroll::enroll(&server, &code, "P1-6B-TEST", version).expect("enrolls through the pin");
         assert!(!stored.desktop_id.is_empty());
         let token = crate::enroll::mint_token(&server).expect("mints a token through the pin");
-        crate::enroll::report_self(&server, version, &[]).expect("PUT /self passes the LAN gate");
+        crate::enroll::report_self(&server, version, &[], None).expect("PUT /self passes the LAN gate");
         let devices = crate::bridge::fetch_assignment(&server).expect("the assignment passes the LAN gate");
         assert!(devices.is_empty());
 

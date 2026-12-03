@@ -9,11 +9,12 @@ import {
   DesktopEnrollmentKeyUse,
   Org,
   type IDesktop,
+  type IDesktopUpdateRecovery,
 } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
-import { meetsMinimum } from './version.js'
+import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import {
   generateEnrollmentCode,
@@ -578,6 +579,66 @@ export function presenceOf(desktop: Pick<IDesktop, 'lastSeenAt' | 'lastPresence'
   return now - seen <= PRESENCE_STALE_MS ? 'stale' : 'offline'
 }
 
+/** lgr#999 — what an update-recovery report can say (`IDesktopUpdateRecovery['kind']`). */
+export const UPDATE_RECOVERY_KINDS = ['rolled_back', 'crash_loop', 'no_rollback_kept'] as const
+
+/** lgr#999 — `updateRecovery` as the shell sends it (`update::RecoveryReport`). */
+export interface UpdateRecoveryInput {
+  kind?: string
+  version?: string
+  fallback?: string
+  failedStarts?: number
+  reason?: string
+  /** Unix seconds, by the desktop's clock. */
+  at?: number
+}
+
+const RECOVERY_REASON_RE = /^[a-z_]{1,60}$/
+
+function isRecoveryKind(kind: unknown): kind is IDesktopUpdateRecovery['kind'] {
+  return (UPDATE_RECOVERY_KINDS as readonly unknown[]).includes(kind)
+}
+
+/**
+ * lgr#999 — a report as it is stored, or `null` when it is not one this hub understands.
+ *
+ * ⚠ Lenient at the route, strict here. The route takes any string, so a later desktop with a kind
+ * this hub has never heard of does not have its whole `PUT /self` refused (that report also carries
+ * the `appVersion` the minimum version is enforced against); the unknown report is simply not
+ * stored and not acknowledged, and the desktop keeps it.
+ */
+export function normalizeUpdateRecovery(input: UpdateRecoveryInput | undefined, now = new Date()): IDesktopUpdateRecovery | null {
+  if (!input || !isRecoveryKind(input.kind)) return null
+  if (typeof input.version !== 'string' || !parseVersion(input.version)) return null
+  const fallback = typeof input.fallback === 'string' && parseVersion(input.fallback) ? input.fallback.trim() : undefined
+  const failedStarts = Number.isInteger(input.failedStarts) && input.failedStarts! >= 0 ? input.failedStarts : undefined
+  const reason = typeof input.reason === 'string' && RECOVERY_REASON_RE.test(input.reason) ? input.reason : undefined
+  const at = typeof input.at === 'number' && Number.isFinite(input.at) && input.at > 0 ? new Date(input.at * 1000) : undefined
+  return {
+    kind: input.kind,
+    version: input.version.trim(),
+    ...(fallback ? { fallback } : {}),
+    ...(failedStarts !== undefined ? { failedStarts } : {}),
+    ...(reason ? { reason } : {}),
+    ...(at && !Number.isNaN(at.getTime()) ? { occurredAt: at } : {}),
+    reportedAt: now,
+  }
+}
+
+/**
+ * lgr#999 — does a report still say something about a desktop now running `appVersion`?
+ *
+ * A rollback from Y stays while the desktop runs something older than Y: its fallback, which is
+ * what it reports. Y itself (reinstalled by hand) or anything newer has moved past it. A crash
+ * loop of Y, or Y installed without a way back, is about Y running: any other version means it
+ * was reinstalled or moved on. An unreadable version decides nothing.
+ */
+export function updateRecoveryIsCurrent(report: Pick<IDesktopUpdateRecovery, 'kind' | 'version'>, appVersion: unknown): boolean {
+  if (!parseVersion(appVersion)) return true
+  if (report.kind === 'rolled_back') return isUpgrade(appVersion, report.version)
+  return !isUpgrade(report.version, appVersion) && !isUpgrade(appVersion, report.version)
+}
+
 export async function reportSelf(
   desktop: IDesktop,
   input: {
@@ -587,9 +648,11 @@ export async function reportSelf(
     hostname?: string
     clientTime?: string
     ip?: string
+    updateRecovery?: UpdateRecoveryInput
   },
-): Promise<void> {
+): Promise<{ recoveryReceived: boolean }> {
   const set: Record<string, unknown> = { lastSeenAt: new Date() }
+  const unset: Record<string, ''> = {}
   if (input.appVersion) set.appVersion = input.appVersion
   if (input.hostname) set.hostname = input.hostname
   if (input.os) set.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
@@ -599,7 +662,25 @@ export async function reportSelf(
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
   const skew = clockSkewMs(input.clientTime)
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
-  await Desktop.updateOne({ _id: desktop._id }, { $set: set })
+
+  // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
+  // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
+  const running = input.appVersion ?? desktop.appVersion
+  const report = normalizeUpdateRecovery(input.updateRecovery)
+  if (report) {
+    const current = updateRecoveryIsCurrent(report, running)
+    logger.warn(
+      { desktopId: String(desktop._id), orgId: String(desktop.orgId), appVersion: running, ...report, current },
+      'desktop update recovery reported',
+    )
+    if (current) set.updateRecovery = report
+  }
+  if (!('updateRecovery' in set) && desktop.updateRecovery && !updateRecoveryIsCurrent(desktop.updateRecovery, running)) {
+    unset.updateRecovery = ''
+  }
+
+  await Desktop.updateOne({ _id: desktop._id }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
+  return { recoveryReceived: !!report }
 }
 
 /**

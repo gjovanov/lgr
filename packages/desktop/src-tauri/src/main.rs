@@ -34,6 +34,7 @@ mod status;
 mod trust;
 mod update;
 mod install;
+mod rollback;
 mod validate;
 mod wake;
 mod web;
@@ -296,10 +297,20 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     // webview never loads, reaches `setup` perfectly well — treating that as a good start would
     // record a crash-looping version as the one to roll back TO.
     let running = app.package_info().version.to_string();
-    let mut state = update::load_state(&app);
-    if state.consecutive_failed_starts > 0 || state.last_known_good != running || !state.attempting.is_empty() {
-        state.mark_started(&running);
-        update::save_state(&app, &state);
+    update::change_state(&app, |s| s.mark_started(&running));
+
+    // lgr#999 — and the installer it was installed from is the way back from now on.
+    let (Some(tail), Ok(dir)) = (install::rollback_tail(), paths::local_dir(&app)) else { return };
+    let logger = &app.state::<AppState>().logger;
+    match rollback::Kept::new(dir, tail).settle(&running) {
+        rollback::Settled::Nothing => {}
+        rollback::Settled::Promoted(v) => {
+            logger.info(&format!("update: {v} reached the UI; its installer is kept as the way back from the next update"))
+        }
+        rollback::Settled::Discarded(v) => logger.info(&format!("update: the kept installer of {v} is gone: {running} runs instead")),
+        rollback::Settled::Failed(e) => logger.warn(&format!(
+            "update: {running}'s installer could not be kept as the way back ({e}); the next update fetches it from the hub"
+        )),
     }
 }
 
@@ -449,7 +460,18 @@ fn run_update_check(app: &AppHandle) -> Result<update::CheckResult, String> {
 
     let (offered, min_version) = enroll::fetch_manifest(&s.server_url).map_err(|e| e.to_string())?;
 
-    let available = offered.filter(|v| update::is_upgrade(&running, v));
+    // lgr#999 — a version that crash-looped here and was rolled back from is never offered again;
+    // the refusal ends with a newer one.
+    let state = update::load_state(app);
+    let available = offered.filter(|v| update::is_upgrade(&running, v)).filter(|v| {
+        let refused = state.refuses(v);
+        if refused {
+            app.state::<AppState>().logger.warn(&format!(
+                "update check: {v} is not offered here: it crash-looped on this machine and was rolled back from (lgr#999)"
+            ));
+        }
+        !refused
+    });
     let required = min_version
         .as_deref()
         .map(|m| !update::meets_minimum(&running, m))
@@ -680,18 +702,24 @@ fn auto_update_once(app: &AppHandle) {
 fn restore_master_pin(app: &AppHandle) {
     let Some(m) = settings::load(app).master else { return };
     let logger = &app.state::<AppState>().logger;
-    let restored = trust::MasterPin::new(&m.ca_pem, &m.fingerprint)
+    if pin_master(&m) {
+        logger.info(&format!("trusting {} by its pinned CA {}", m.origin, m.fingerprint));
+    } else {
+        logger.error(&format!("the pin for {} in the settings proves nothing: pair this desktop again", m.origin));
+    }
+}
+
+/// The paired master's pin from its setting, checked as `restore_master_pin` describes. `false` when
+/// the setting proves nothing. Also what lgr#999's start guard trusts the master by, before there
+/// is an app.
+fn pin_master(m: &settings::MasterSetting) -> bool {
+    trust::MasterPin::new(&m.ca_pem, &m.fingerprint)
         .and_then(|pin| match (&m.next_ca_pem, &m.next_fingerprint) {
             (Some(pem), Some(fp)) => pin.with_next(pem, fp),
             _ => Ok(pin),
         })
-        .map(|pin| trust::set_pin(&m.origin, Some(pin)));
-    match restored {
-        Ok(true) => {
-            logger.info(&format!("trusting {} by its pinned CA {}", m.origin, m.fingerprint));
-        }
-        _ => logger.error(&format!("the pin for {} in the settings proves nothing: pair this desktop again", m.origin)),
-    }
+        .map(|pin| trust::set_pin(&m.origin, Some(pin)))
+        .unwrap_or(false)
 }
 
 /// FR-20.30 — follow the LAN CA rotations a paired master announces: shortly after the start, then
@@ -1146,18 +1174,34 @@ fn start_presence(app: &AppHandle) {
                     // FR-14.21 — the ports this machine can see, so an admin picks "COM4" from a
                     // list on the Desktops page instead of typing it from memory.
                     let ports = bridge::visible_ports();
-                    match enroll::report_self(&url, &version, &ports) {
-                        Ok(None) => reporter.state::<AppState>().logger.info("presence: self reported"),
-                        // #328: an admin's assignment since the last report. Open LGR lands there
-                        // from now on; a window already open is left where its user is.
-                        Ok(Some(path)) => reporter.state::<AppState>().logger.info(&format!(
-                            "presence: self reported; the start path is now {}",
-                            if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
-                        )),
-                        Err(e) => reporter
-                            .state::<AppState>()
-                            .logger
-                            .warn(&format!("presence: self report failed: {e}")),
+                    // lgr#999 — what an update owes the hub (a rollback, a crash loop, an install
+                    // without a way back) rides along until the hub says it has it.
+                    let recovery = update::load_state(&reporter).report;
+                    let logger = &reporter.state::<AppState>().logger;
+                    match enroll::report_self(&url, &version, &ports, recovery.as_ref()) {
+                        Ok(reported) => {
+                            match reported.start_path {
+                                None => logger.info("presence: self reported"),
+                                // #328: an admin's assignment since the last report. Open LGR lands
+                                // there from now on; a window already open is left where its user is.
+                                Some(path) => logger.info(&format!(
+                                    "presence: self reported; the start path is now {}",
+                                    if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
+                                )),
+                            }
+                            if let Some(sent) = recovery {
+                                if reported.recovery_received {
+                                    update::change_state(&reporter, |s| s.report_delivered(&sent));
+                                    logger.info(&format!(
+                                        "presence: the hub has the update report ({:?} {})",
+                                        sent.kind, sent.version
+                                    ));
+                                } else {
+                                    logger.warn("presence: the hub did not take the update report; it is sent again with the next report");
+                                }
+                            }
+                        }
+                        Err(e) => logger.warn(&format!("presence: self report failed: {e}")),
                     }
                 });
             }
@@ -1777,6 +1821,11 @@ fn main() {
         std::process::exit(verify_update_cli(&args[i + 1..]));
     }
 
+    // lgr#999 — before anything that could fail to start. On the third start in a row of an update
+    // that never reached its UI, this does not return: the kept installer of the last good version
+    // is running, and this process has exited for it.
+    start_guard();
+
     let requested_view = args
         .iter()
         .find_map(|a| a.strip_prefix("--view="))
@@ -1893,22 +1942,8 @@ fn main() {
                 }
             }
 
-            // FR-14.28 — crash-loop detection.
-            //
-            // ⚠ Counted at SETUP and cleared at `shell_ready`. A start that reaches here and then
-            // dies before the UI renders is exactly the failure this catches, so the increment
-            // has to happen before the thing that might not survive. Three in a row and the
-            // last known good version is reported as the one to go back to.
-            {
-                let mut st = update::load_state(&handle);
-                if let Some(revert_to) = st.mark_failed_start() {
-                    handle.state::<AppState>().logger.error(&format!(
-                        "crash loop detected ({} failed starts); last known good is {revert_to}",
-                        st.consecutive_failed_starts
-                    ));
-                }
-                update::save_state(&handle, &st);
-            }
+            // FR-14.28 / lgr#999 — the crash-loop count is the start guard's, at the top of `main()`
+            // (`start_guard`), and cleared at `shell_ready`.
 
             start_registered_services(&handle);
             start_auto_update(&handle);
@@ -2059,11 +2094,7 @@ fn verify_update_cli(rest: &[String]) -> i32 {
 /// app will not start.
 fn print_status_without_app() {
     let dir = local_data_dir_without_app();
-    let s: settings::Settings = dir
-        .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let s = dir.as_deref().map(settings::load_from).unwrap_or_default();
     let log_path = dir
         .as_ref()
         .map(|d| d.join("logs").join("lgr-desktop.log").to_string_lossy().to_string())
@@ -2127,6 +2158,145 @@ fn local_data_dir_without_app() -> Option<std::path::PathBuf> {
                 std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
             })
             .map(|p| p.join("com.lgr.desktop"))
+    }
+}
+
+/// The folder `paths::log_dir` resolves, without an app handle: `logs` in the local folder, except
+/// on macOS, where Tauri keeps logs in `~/Library/Logs/<identifier>`.
+fn log_dir_without_app(local: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return std::path::PathBuf::from(home).join("Library/Logs").join(rollback::APP_IDENTIFIER);
+        }
+    }
+    local.join("logs")
+}
+
+/// lgr#999 — the start guard: count this start while the running version is an update on trial,
+/// and on the third start in a row that has not reached the UI, put the last known good version
+/// back with its kept installer, or say why that cannot be done. `update::UpdateState::on_start`
+/// decides; this acts.
+///
+/// ⚠ HERE, before the builder and every plugin: a build that dies in a plugin's init or in `setup`
+/// never reaches anything later, and those are exactly the starts to count. So there is no app to
+/// ask: the folders and the settings are found the way `--status-json` finds them.
+///
+/// ⚠ Never in the way of a start. A panic in here is caught, and the start goes on as if the guard
+/// had not run.
+fn start_guard() {
+    if std::panic::catch_unwind(start_guard_inner).is_err() {
+        fallback_log("start guard: it failed; starting as usual");
+    }
+}
+
+/// How long the guard waits for the hub to take a crash-loop report before the start goes on.
+const EARLY_REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+/// Each of its two requests' own deadline (the token, then `PUT /self`).
+const EARLY_REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn start_guard_inner() {
+    let Some(dir) = local_data_dir_without_app() else { return };
+    // ⚠ A second launch hands over to the running instance and exits in the single-instance
+    // plugin: it is no start of this version, whatever happens to it.
+    if rollback::another_instance_running() {
+        return;
+    }
+    let running = env!("CARGO_PKG_VERSION");
+    let now = update::now_unix();
+    let state_path = update::state_path(&dir);
+    let tail = install::rollback_tail();
+    let env = update::StartEnv {
+        may_self_install: update::detect_install_kind_here().may_self_install(),
+        can_roll_back: tail.is_some(),
+    };
+    let verify = install::Pinned { scratch: dir.clone() };
+    let mut to_run: Option<rollback::KeptInstaller> = None;
+    let guard = update::change_state_at(&state_path, |s| {
+        s.on_start(
+            running,
+            env,
+            |fallback| {
+                let Some(tail) = tail else { return Err(update::KeptError::Missing) };
+                let kept = rollback::Kept::new(dir.clone(), tail);
+                to_run = Some(rollback::verified_for_rollback(&kept, fallback, &verify)?);
+                Ok(())
+            },
+            now,
+        )
+    });
+    if guard == update::Guard::Proven {
+        return;
+    }
+
+    let logger = logs::Logger::new(log_dir_without_app(&dir));
+    match guard {
+        update::Guard::Proven => {}
+        update::Guard::Trial(n) => logger.info(&format!(
+            "update: {running} is on trial: start {n} in a row without the UI yet (a crash loop at {})",
+            update::CRASH_LOOP_LIMIT
+        )),
+        update::Guard::RolledBack { from } => logger.warn(&format!(
+            "update: {running} is back in place of {from}, which crash-looped here; {from} is not installed again until a newer version appears (lgr#999)"
+        )),
+        update::Guard::RollBack { fallback, starts } => {
+            logger.error(&format!(
+                "update: {running} crash-looped ({starts} starts in a row without the UI); going back to {fallback} with its kept installer (lgr#999)"
+            ));
+            let started = match &to_run {
+                Some(k) => rollback::run_installer(&k.installer),
+                None => Err("installer_not_started: none was verified".into()),
+            };
+            match started {
+                Ok(pid) => {
+                    logger.warn(&format!(
+                        "update: the installer of {fallback} is running (pid {pid}, {}); exiting for it",
+                        rollback::INSTALLER_ARGS.join(" ")
+                    ));
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
+                    update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
+                }
+            }
+        }
+        update::Guard::ReportOnly { reason, starts } => logger.error(&format!(
+            "update: {running} crash-looped ({starts} starts in a row without the UI) and is not rolled back: {reason}; the hub is told (lgr#999)"
+        )),
+    }
+    report_early(&dir, &state_path, running, &logger);
+}
+
+/// lgr#999 — the crash loop of the running build, told to the hub before the build starts: it may
+/// never get as far as presence, which carries every other report. Bounded (`EARLY_REPORT_WAIT`),
+/// and only while the build is on trial (`report_due_at_start`), so a till that starts offline is
+/// held up only while it is crash-looping anyway.
+///
+/// ⚠ The thread never logs: the app's own logger takes over the same files once this returns.
+fn report_early(dir: &std::path::Path, state_path: &std::path::Path, running: &str, logger: &logs::Logger) {
+    let Some(report) = update::read_state(state_path).report_due_at_start(running) else { return };
+    if !stored_registered() {
+        return;
+    }
+    let s = settings::load_from(dir);
+    // A paired master is trusted by its pinned CA, and the app has not restored it yet.
+    if let Some(m) = s.master.as_ref() {
+        pin_master(m);
+    }
+    let (server, version, path) = (s.server_url, running.to_string(), state_path.to_path_buf());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sent = enroll::report_recovery(&server, &version, &report, EARLY_REPORT_TIMEOUT);
+        if matches!(sent, Ok(true)) {
+            update::change_state_at(&path, |st| st.report_delivered(&report));
+        }
+        let _ = tx.send(sent);
+    });
+    match rx.recv_timeout(EARLY_REPORT_WAIT) {
+        Ok(Ok(true)) => logger.info("update: the hub has the crash-loop report"),
+        Ok(Ok(false)) => logger.warn("update: the hub did not take the crash-loop report; presence sends it again"),
+        Ok(Err(e)) => logger.warn(&format!("update: the crash-loop report did not reach the hub ({e}); it is sent again")),
+        Err(_) => logger.warn("update: the hub did not answer the crash-loop report in time; it is sent again"),
     }
 }
 

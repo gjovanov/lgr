@@ -5159,7 +5159,28 @@
     },
     "rotateTitle": "Schlüssel für {name} rotieren?",
     "rotateWarning": "Der Schlüssel dieses Desktops wird sofort ungültig, und er kann sich selbst keinen neuen holen. Das Gerät authentifiziert sich nicht mehr: es geht offline und die Fiskalbrücke stoppt. Es muss vor Ort mit einem neuen Registrierungscode neu registriert werden.",
-    "rotateConfirm": "Rotieren und aussperren"
+    "rotateConfirm": "Rotieren und aussperren",
+    "recovery": {
+      "rolledBack": "Von {version} auf {fallback} zurückgesetzt",
+      "crashLoop": "{version} stürzt beim Start ab: Neuinstallation nötig",
+      "crashLoopManaged": "{version} stürzt beim Start ab, verwaltete Installation: Neuinstallation nötig",
+      "noRollbackKept": "Kein Rückweg von {version} aufbewahrt",
+      "failedStarts": "Starts in Folge, die die App nicht geöffnet haben: {count}",
+      "skipped": "Dieser Desktop installiert {version} nicht noch einmal. Er nimmt die nächste neuere Version.",
+      "reportedAt": "Gemeldet {time}",
+      "reason": {
+        "managed": "Eine verwaltete Installation (für den ganzen Rechner) installiert nie selbst etwas.",
+        "no_rollback_kept": "Auf diesem Rechner wurde kein Installer der vorherigen Version aufbewahrt.",
+        "kept_installer_invalid": "Der aufbewahrte Installer der vorherigen Version hat die Signaturprüfung nicht bestanden und wurde nicht ausgeführt.",
+        "rollback_failed": "Die Rückkehr zur vorherigen Version hat nicht funktioniert.",
+        "unsupported_platform": "Nur die Installation pro Benutzer unter Windows kann selbst zurückkehren.",
+        "no_version": "Es gab keine vorherige Version zum Aufbewahren.",
+        "not_served": "Der Server bietet den Installer der vorherigen Version nicht an.",
+        "fetch_failed": "Der Installer der vorherigen Version konnte nicht heruntergeladen werden.",
+        "invalid": "Der Installer der vorherigen Version hat die Signaturprüfung nicht bestanden.",
+        "cannot_store": "Der Installer der vorherigen Version konnte auf diesem Rechner nicht gespeichert werden."
+      }
+    }
   },
   "identity": {
     "toAccount": "Mein Konto öffnen",

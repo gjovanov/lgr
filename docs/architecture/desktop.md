@@ -247,6 +247,36 @@ Linux.
 - Before 0.1.15 a deferred press was dropped when automatic updates were off, although the
   message said it would be retried.
 
+**When an update does not start** (lgr#999, `update.rs`, `rollback.rs`):
+- Before installing Y, `install.rs` keeps the running version X's installer and its `.sig` in the
+  shell's local folder (`last-good_<X>…`), beside `update-state.json`. X was normally kept when it
+  was itself installed. Where it was installed by hand, both are fetched by version from the hub
+  (`/api/desktop/download/<X>/<file>`) and verified before they are kept. Y's verified bytes are
+  kept as `candidate_<Y>…` and become the last good installer once Y reaches `shell_ready`.
+- ⚠ If X's installer cannot be kept, the update still installs, and the hub is told that no
+  rollback was kept: never worse than before #999.
+- A start is counted at the top of `main()`, before anything else, while the running build is the
+  one on trial, so a build that dies in setup or in a plugin's init counts too. On the third start
+  in a row without the UI, X's kept installer is verified again exactly as an update is (minisign
+  against `updater.pub`, its `file:` naming X's installer, then Authenticode) and run per-user and
+  silently: `<installer> /S /UPDATE /R`, through `CreateProcess`, which fails rather than asks when
+  an installer wants elevation. The Tauri NSIS template installs over the newer build (it allows
+  downgrades by default and asks nothing under `/S`), closes this user's running app, and starts
+  the installed one again (`/R`).
+- Y is then refused on that machine: not offered or installed again until a newer release appears.
+- The hub is told once, on `PUT /api/desktop/v1/self` (`updateRecovery`), and the shell keeps the
+  report until the answer says `updateRecovery: 'received'`. A crash loop that cannot be rolled
+  back is reported before the build starts, so a build that dies before its presence loop still
+  reports it. The Desktops page shows it under the version: "Rolled back from Y to X", "Crash loop
+  on Y: reinstall needed" (the tooltip says why), or "No rollback kept for Y". The hub keeps it
+  only while it describes the build the desktop runs.
+- ⚠ **Report only**, no rollback: the per-machine MSI (it never installs anything itself), macOS
+  and Linux, a kept installer that fails its checks, and a rollback that did not take (the refused
+  build started again). Whoever manages the machine reinstalls.
+- ⚠ 0.1.15 keeps nothing, so a crash loop of the update installed over it can only be reported.
+  A desktop behind a master cannot fetch an installer it did not keep: a master serves only the
+  release it holds.
+
 ### Status and diagnostics
 
 - **`--status-json`** (FR-14.5): one machine-readable line, with no credential (`status.rs`).
@@ -255,7 +285,8 @@ Linux.
 ## Open
 
 FR-14's follow-ups, moved out of [#150](https://github.com/gjovanov/lgr/issues/150) on 2026-11-30:
-- crash-loop rollback: [#999](https://github.com/gjovanov/lgr/issues/999);
+- crash-loop rollback ([#999](https://github.com/gjovanov/lgr/issues/999)): built in the shell and
+  the hub, not yet proven on a real Windows guest (the vmtest lane is still to come);
 - the first real self-update: the Mac self-update
   ([#1001](https://github.com/gjovanov/lgr/issues/1001)); the unattended N-1 → N update is left to
   the lane of [gjovanov/lgr-deploy#145](https://github.com/gjovanov/lgr-deploy/pull/145) on the
