@@ -276,9 +276,12 @@ test.describe('„Issue and print" asks how to print first', () => {
     expect(issued.status).not.toBe('draft')
     expect(issued.invoiceNumber).toBe(number)
 
-    // Printed as the dialog said: the invoice and the document ticked with it, each a file, in Excel.
+    // Printed as the dialog said: the invoice and the document ticked with it, each a file, in Excel. The declaration
+    // is named by its own number, the one its first print gave it and every reprint keeps.
     await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(2)
-    expect(downloads.map((d) => d.suggestedFilename())).toEqual([`${number}.xlsx`, `${number}-certificate.xlsx`])
+    const certificate = (await apiGet(session, `/invoices/${draft.id}`)).invoice.certificateNumber
+    expect(certificate).toMatch(/^CERT-\d{4}-\d{5}$/)
+    expect(downloads.map((d) => d.suggestedFilename())).toEqual([`${number}.xlsx`, `${certificate}.xlsx`])
 
     // Issued, it offers what an issued invoice offers, in both bars.
     await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])

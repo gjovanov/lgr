@@ -504,6 +504,29 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   under the bill („Цена: Цена на едро (€)"): the currency mark stands there because only the removed
   total showed it.
 
+## Companion documents keep their number: the Print dialog and the list say it (2026-12-03)
+
+- „Декларация за съответствие" (CERT-YYYY-NNNNN) and „Приемо-предавателен протокол" (PPP-YYYY-NNNNN)
+  are numbered by their FIRST print (`invoice-export.controller#ensureCompanionNumber`: a conditional
+  claim on `certificateNumber` / `ppProtocolNumber`, so two first prints at once settle on one number),
+  and every later print is the same document under that number. Nothing else sets one: the POST/PUT
+  bodies do not declare the fields (a copy or a stale form cannot carry one in), and a conversion
+  starts the new document without.
+- The print answers the number in **`x-document-number`** (URI-encoded: a display prefix may be
+  Cyrillic). `useInvoicingExport#exportOne` names the companion's file by it (`CERT-2026-00005.pdf`,
+  the same name on every reprint) and returns it, and the form keeps it (`state#companionNumbers`, read
+  on load) for the Print dialog, which says under each box the number or that the first print gives
+  one (`CompanionDocOption.number`).
+- **The sales list** shows both numbers in its column „Свързани документи"
+  (`components/RelatedDocsCell.vue`), under the document the row was made from or corrects when it has
+  one, each downloading that PDF through the session (`useRowPrint#printCompanion`). Only numbers that
+  exist are linked, so the list numbers nothing.
+  ⚠ Not a column of their own: its header alone took 127 px, and a page holding an invoice for a cash
+  sale (#171's chip in the number cell) ran 70 px past 1366 (FR-22.23). In the shared cell, more than
+  one document stands in 12 px type on an 11 px line each, so three fit the 36 px row.
+- Tests: `integration/companion-documents.flow.test.ts`, `e2e/tests/companion-documents.spec.ts`,
+  and `document-form-actions.spec` (the issue-and-print file names).
+
 ## An article starts its documents: „Заприходи", „Продай", „Резервирай" (2026-10-26, FR-22.47)
 
 - **Rules**: `web/src/modules/inventory/composables/product-doc-actions.ts` (pure, `unit/product-doc-actions.test`).

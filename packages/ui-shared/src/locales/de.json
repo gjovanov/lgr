@@ -500,7 +500,9 @@
     "companionDocs": "Zusätzliche Dokumente",
     "companionDocsHint": "Jedes ausgewählte Dokument wird als separate Datei im gewählten Format heruntergeladen.",
     "certificate": "Konformitätserklärung",
-    "ppProtocol": "Übergabe- und Abnahmeprotokoll"
+    "ppProtocol": "Übergabe- und Abnahmeprotokoll",
+    "companionReprint": "ein Nachdruck behält diese Nummer",
+    "companionNotIssued": "Noch keine Nummer: der erste Druck vergibt eine"
   },
   "accounting": {
     "salvageValue": "Restwert",
@@ -2663,7 +2665,7 @@
     "billVoided": "Eingangsrechnung erfolgreich storniert",
     "newPaymentOrder": "Neuer Zahlungsauftrag",
     "newCashOrder": "Neuer Kassenbeleg",
-    "relatedDocument": "Verknüpftes Dokument",
+    "relatedDocument": "Verknüpfte Dokumente",
     "voidConfirmProforma": "{number} stornieren? Sie bleibt als storniert in der Liste und kann nicht mehr in eine Rechnung umgewandelt werden.",
     "voidConfirmOffer": "{number} stornieren? Es bleibt als storniert in der Liste und kann nicht mehr in eine Proforma oder Rechnung umgewandelt werden.",
     "numberClash": {
@@ -2849,6 +2851,7 @@
     "fromWarehouse": "Von Lager",
     "toWarehouse": "Zu Lager",
     "unitCost": "Stückkosten",
+    "dischargePrice": "Ausbuchungspreis wählen",
     "confirm": "Bestätigen",
     "viewMovement": "Bewegung anzeigen",
     "validFrom": "Gültig ab",

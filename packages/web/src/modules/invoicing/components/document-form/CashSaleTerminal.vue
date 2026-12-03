@@ -382,9 +382,10 @@ const currencies = ['EUR', 'USD', 'GBP', 'CHF', 'MKD', 'BGN', 'RSD']
 /** Matches `companionNote`'s maxlength on the Invoice model. */
 const COMPANION_NOTE_MAX = 300
 const userFullName = computed(() => appStore.fullName || '')
+// Each with the number it was given at its first print, which every reprint keeps.
 const companionDocs = computed(() => [
-  { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity' },
-  { key: 'ppprotocol', i18n: 'export.ppProtocol', label: 'Acceptance & Handover Protocol' },
+  { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity', number: doc.companionNumbers.value.certificate },
+  { key: 'ppprotocol', i18n: 'export.ppProtocol', label: 'Acceptance & Handover Protocol', number: doc.companionNumbers.value.ppprotocol },
 ])
 
 /** Cart = the form's filled lines, with their REAL index so every line-op maps 1:1. */

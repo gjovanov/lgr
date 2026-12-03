@@ -81,20 +81,25 @@ describe('decimal fields (FR-31.16)', () => {
   })
 
   it('the four daily grids type quantities, prices and discounts into DecimalFields', () => {
-    const grids: [string, string[]][] = [
+    // [file, the fields, the component each is typed into: a DecimalField, or the one that holds it]
+    const grids: [string, string[], string?][] = [
       ['web/src/modules/invoicing/components/document-form/DocumentLineTable.vue', ['v-model="line.quantity"', 'v-model="line.unitPrice"', 'v-model="line.discount"']],
-      ['web/src/modules/inventory/views/MovementFormView.vue', ['v-model="line.quantity"', 'v-model="line.unitCost"']],
+      ['web/src/modules/inventory/views/MovementFormView.vue', ['v-model="line.quantity"']],
+      // A movement's Unit Cost cell is `MovementCostField`: the discharge-price picker of a dispatch or a transfer, and
+      // the DecimalField the cost is typed into.
+      ['web/src/modules/inventory/views/MovementFormView.vue', ['v-model="line.unitCost"'], 'MovementCostField'],
+      ['web/src/modules/inventory/components/MovementCostField.vue', [':model-value="modelValue"']],
       // FR-33.1: the count's lines are a data table, its Counted cell a DecimalField in the `qty` column's slot.
       ['web/src/modules/inventory/views/InventoryCountFormView.vue', [':model-value="item.countedQuantity"']],
       ['ui-shared/src/components/cash-register/RegisterTerminal.vue', ['data-testid="cart-qty"']],
     ]
-    for (const [file, fields] of grids) {
+    for (const [file, fields, component = 'DecimalField'] of grids) {
       const text = readFileSync(join(PACKAGES, file), 'utf8')
       for (const field of fields) {
         const at = text.indexOf(field)
         expect(at, `${file}: ${field}`).toBeGreaterThan(-1)
         const tag = text.slice(text.lastIndexOf('<', at), at)
-        expect(tag.startsWith('<DecimalField'), `${file}: ${field} is a DecimalField`).toBe(true)
+        expect(tag.startsWith(`<${component}`), `${file}: ${field} is a ${component}`).toBe(true)
       }
     }
   })

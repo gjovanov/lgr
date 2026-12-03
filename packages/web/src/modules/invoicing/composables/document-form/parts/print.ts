@@ -10,7 +10,7 @@ import type { PrintChoice } from '../types'
 import type { FormState } from './state'
 
 export function useFormPrint(s: FormState) {
-  const { t, route, appStore, showSuccess, showError, invoiceNumber, printNote } = s
+  const { t, route, appStore, showSuccess, showError, invoiceNumber, printNote, companionNumbers } = s
 
   // ── export ──
   const showExportDialog = ref(false)
@@ -32,7 +32,9 @@ export function useFormPrint(s: FormState) {
     try {
       for (const job of jobs) {
         // The note belongs to the document itself; companion forms have their own layout.
-        await exportOne(id, job.name, o.format, o.mode, o.columns, appStore.locale, job.doc, job.doc ? undefined : printNote.value)
+        const printed = await exportOne(id, job.name, o.format, o.mode, o.columns, appStore.locale, job.doc, job.doc ? undefined : printNote.value)
+        // A companion's number, given by its first print and kept by every later one: the dialog shows it from now on.
+        if (job.doc && printed.documentNumber) companionNumbers.value = { ...companionNumbers.value, [job.doc]: printed.documentNumber }
       }
       showExportDialog.value = false
       showSuccess(t('export.success'))

@@ -123,7 +123,7 @@
               <th style="min-width:220px">{{ $t('warehouse.product') }}</th>
               <th style="width:76px">{{ $t('warehouse.stock') }}</th>
               <th class="text-end" style="width:90px;min-width:80px">{{ $t('warehouse.quantity') }}</th>
-              <th v-if="seesCosts" class="text-end" style="width:104px;min-width:96px">{{ $t('warehouse.unitCost') }}</th>
+              <th v-if="seesCosts" class="text-end" :style="offersDischargePrice && !readonly ? 'width:136px;min-width:128px' : 'width:104px;min-width:96px'">{{ $t('warehouse.unitCost') }}</th>
               <th v-if="seesCosts" class="text-end" style="width:96px">{{ $t('common.total') }}</th>
               <!-- A fixed width: the room they leave goes to the article's name, which is what a line is read by. -->
               <th v-for="col in (grWithUpdate ? activeColumns : [])" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''" style="width: 88px; min-width: 80px">
@@ -160,14 +160,10 @@
               </td>
               <td><DecimalField v-model="line.quantity" :decimals="QTY_DECIMALS" :min-decimals="0" density="compact" hide-details variant="underlined" :disabled="readonly" /></td>
               <td v-if="seesCosts">
-                <DecimalField
-                  v-model="line.unitCost"
-                  :decimals="PRICE_DECIMALS"
-                  :min-decimals="2"
-                  density="compact"
-                  hide-details
-                  variant="underlined"
-                  :disabled="readonly"
+                <!-- A dispatch's or a transfer's „Цена на изписване" is picked with the tag icon, as on an invoice line. -->
+                <MovementCostField
+                  v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
+                  :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
                   @update:model-value="onUnitCostChange(idx)"
                 />
               </td>
@@ -372,7 +368,8 @@
 import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
+import MovementCostField from '../components/MovementCostField.vue'
+import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -615,6 +612,8 @@ function onTypeChange(type: string) {
  * asks for suppliers (and `both`) only.
  */
 const isReceipt = computed(() => form.value.type === 'receipt')
+// What goods leave at is picked from the article's prices on these two (`MovementCostField`).
+const offersDischargePrice = computed(() => form.value.type === 'dispatch' || form.value.type === 'transfer')
 /**
  * An adjustment names a client or a supplier (owner, 2026-11-12). Every type was already searched, but the list opens on
  * the newest contacts, which in a shop that imported its suppliers are suppliers only, so a client read as not allowed.

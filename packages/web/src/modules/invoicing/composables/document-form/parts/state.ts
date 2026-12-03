@@ -23,6 +23,7 @@ import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { rememberedFlag, rememberedSetting } from 'ui-shared/composables/useUserDefaults'
 import type { DocumentTypeConfig } from '../types'
+import type { CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 
 export type Line = Record<string, any>
 
@@ -309,6 +310,12 @@ export function useFormState(config: DocumentTypeConfig) {
    * invoice's header note has no place on them.
    */
   const companionNote = ref('')
+  /**
+   * The numbers the two companion documents were given at their first print (`certificateNumber`, `ppProtocolNumber`):
+   * the Print dialog shows each under its box, since every reprint keeps it. Empty: not printed yet. Read on load, and
+   * taken from the answer of the print that gave it (`x-document-number`).
+   */
+  const companionNumbers = ref<Record<CompanionDoc, string>>({ certificate: '', ppprotocol: '' })
 
   /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
   const cleanTick = ref(0)
@@ -346,7 +353,7 @@ export function useFormState(config: DocumentTypeConfig) {
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, isDirtyNow, noteLoaded,
+    printNote, companionNote, companionNumbers, isDirtyNow, noteLoaded,
   }
 }
 

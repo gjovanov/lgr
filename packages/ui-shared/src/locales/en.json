@@ -500,7 +500,9 @@
     "companionDocs": "Additional documents",
     "companionDocsHint": "Each selected document is downloaded as a separate file, in the chosen format.",
     "certificate": "Declaration of Conformity",
-    "ppProtocol": "Acceptance & Handover Protocol"
+    "ppProtocol": "Acceptance & Handover Protocol",
+    "companionReprint": "a reprint keeps this number",
+    "companionNotIssued": "No number yet: the first print issues one"
   },
   "accounting": {
     "salvageValue": "Salvage value",
@@ -2092,7 +2094,7 @@
     "billVoided": "Incoming invoice voided successfully",
     "newPaymentOrder": "New Payment Order",
     "newCashOrder": "New Cash Order",
-    "relatedDocument": "Related document",
+    "relatedDocument": "Related documents",
     "voidConfirmProforma": "Void {number}? It stays in the list as voided and can no longer be converted into an invoice.",
     "voidConfirmOffer": "Void {number}? It stays in the list as voided and can no longer be converted into a proforma or an invoice.",
     "numberClash": {
@@ -2849,6 +2851,7 @@
     "fromWarehouse": "From Warehouse",
     "toWarehouse": "To Warehouse",
     "unitCost": "Unit Cost",
+    "dischargePrice": "Select discharge price",
     "confirm": "Confirm",
     "viewMovement": "View Movement",
     "validFrom": "Valid From",

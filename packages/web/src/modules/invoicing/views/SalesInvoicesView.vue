@@ -77,18 +77,11 @@
         {{ $t(`invoicing.docType.${item.type}`) }}
       </v-chip>
     </template>
-    <!-- FR-22.23: the invoice a note corrects, or the quote an invoice came from — one column
-         where there were two, each empty on most rows. An invoice made from a proforma names the
-         proforma, one made straight from an offer the offer. -->
+    <!-- FR-22.23: the documents this one goes with, in one column where there were two, each empty on most rows: the
+         invoice a note corrects, the quote an invoice came from (a proforma names the proforma, one made straight from an
+         offer the offer), and the declaration of conformity and the handover protocol by their numbers. -->
     <template #item.relatedDocument="{ item }">
-      <entity-link
-        v-if="item.relatedInvoiceId"
-        :label="item.relatedInvoiceNumber || ''"
-        :to="{ name: 'invoicing.sales.edit', params: { id: item.relatedInvoiceId } }"
-      />
-      <entity-link v-if="item.proformaId" :label="item.proformaNumber || ''" :to="{ name: 'invoicing.proforma.edit', params: { id: item.proformaId } }" />
-      <span v-else-if="item.proformaNumber">{{ item.proformaNumber }}</span>
-      <entity-link v-else-if="item.offerId" :label="item.offerNumber || ''" :to="{ name: 'invoicing.offer.edit', params: { id: item.offerId } }" />
+      <RelatedDocsCell :item="item" @print="printCompanion(item, $event)" />
     </template>
     <template #item.contactName="{ item }">
       <!-- FR-22.23: a long name is cut short on the row, whole on hover. -->
@@ -238,6 +231,7 @@ import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
 import { useRowPrint } from '../composables/useRowPrint'
+import RelatedDocsCell from '../components/RelatedDocsCell.vue'
 import * as can from '../composables/document-row-actions'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
@@ -259,6 +253,9 @@ interface Invoice {
   status: string
   amountPaid?: number
   paymentMethod?: string
+  /** The companion documents' numbers, given at their first print. */
+  certificateNumber?: string
+  ppProtocolNumber?: string
 }
 
 const { t } = useI18n()
@@ -278,7 +275,7 @@ const {
   open: openRowEmail,
   send: sendRowEmail,
 } = useRowEmail()
-const { printRow } = useRowPrint()
+const { printRow, printCompanion } = useRowPrint()
 
 // The ticked rows by e-mail (their ids, so a tick holds across pages and filters), for a role that works on sales documents.
 const ticked = ref<string[]>([])
@@ -455,6 +452,7 @@ const headers = computed(() => sortableHeaders('invoices', [
   { title: t('invoicing.invoiceNumber'), key: 'number', sortable: true },
   { title: t('invoicing.documentType'), key: 'type' },
   { title: t('invoicing.contact'), key: 'contactName' },
+  // The documents a row goes with, its declaration of conformity and handover protocol among them (`RelatedDocsCell`).
   { title: t('invoicing.relatedDocument'), key: 'relatedDocument', sortable: false },
   { title: t('invoicing.issueDate'), key: 'issueDate', sortable: true },
   { title: t('invoicing.dueDate'), key: 'dueDate', sortable: true },

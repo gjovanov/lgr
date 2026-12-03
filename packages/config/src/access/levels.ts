@@ -129,7 +129,8 @@ const IMPLIES: Partial<Record<CapabilityId, readonly CapabilityId[]>> = {
   'products.edit': ['tags.edit', 'doc-import.extract'],
   'warehouses.edit': ['tags.edit'],
   // FR-27.11.A: what writes prices sees every one (receipts and adjustments price their lines; the price writers set them).
-  'movements.create': ['doc-import.extract', ...EVERY_PRICE],
+  // A dispatch's or a transfer's „Цена на изписване" is picked from the article's prices (`/pricing/options`).
+  'movements.create': ['doc-import.extract', 'pricing.read', ...EVERY_PRICE],
   'price-lists.create': EVERY_PRICE,
   'price-lists.edit': EVERY_PRICE,
   'bulk-pricing.create': EVERY_PRICE,
