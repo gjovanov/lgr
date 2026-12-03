@@ -104,6 +104,16 @@ pub fn load(app: &AppHandle) -> Settings {
     let Ok(path) = paths::settings_file(app) else {
         return Settings::default();
     };
+    read(&path)
+}
+
+/// `settings.json` in the local folder `dir`, for what runs before there is an app to ask
+/// (`--status-json`, lgr#999's start guard).
+pub fn load_from(dir: &std::path::Path) -> Settings {
+    read(&dir.join("settings.json"))
+}
+
+fn read(path: &std::path::Path) -> Settings {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Settings::default();
     };

@@ -13,6 +13,23 @@ import { useAppStore } from './app.store'
 
 export type DesktopPresence = 'online' | 'stale' | 'offline'
 
+/**
+ * lgr#999 — what the desktop last said about an update that did not start. Sent once by the
+ * shell, kept while it still describes the build the desktop runs.
+ * - `rolled_back`: `version` crash-looped and the shell went back to `fallback`;
+ * - `crash_loop`: `version` crash-looped and nothing was rolled back (`reason` says why);
+ * - `no_rollback_kept`: `version` was installed with no installer of `fallback` kept to go back to.
+ */
+export interface DesktopUpdateRecovery {
+  kind: 'rolled_back' | 'crash_loop' | 'no_rollback_kept'
+  version: string
+  fallback?: string
+  failedStarts?: number
+  reason?: string
+  occurredAt?: string
+  reportedAt: string
+}
+
 export interface Desktop {
   id: string
   name: string
@@ -34,6 +51,7 @@ export interface Desktop {
   revokedAt?: string
   revokeReason?: string
   presence: DesktopPresence
+  updateRecovery?: DesktopUpdateRecovery
 }
 
 export interface MintedCode {

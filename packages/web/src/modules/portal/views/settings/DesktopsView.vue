@@ -74,8 +74,21 @@
         </v-chip>
       </template>
 
+      <!--
+        lgr#999 — what the desktop said about an update that did not start: rolled back, crash
+        loop with nothing to roll back to, or installed with no rollback kept. The server keeps it
+        only while it still describes the build the desktop runs.
+      -->
       <template #item.appVersion="{ item }">
-        {{ item.appVersion || '—' }}
+        <div>{{ item.appVersion || '—' }}</div>
+        <v-tooltip v-if="item.updateRecovery" location="top" max-width="360">
+          <template #activator="{ props }">
+            <v-chip v-bind="props" :color="recoveryColor(item.updateRecovery)" size="x-small" variant="tonal" class="mt-1">
+              {{ recoveryLabel(item.updateRecovery) }}
+            </v-chip>
+          </template>
+          <div v-for="line in recoveryDetails(item.updateRecovery)" :key="line">{{ line }}</div>
+        </v-tooltip>
       </template>
 
       <template #item.os="{ item }">
@@ -324,7 +337,7 @@ import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
-import { useDesktopStore, type Desktop, type MintedCode } from '../../store/desktop.store'
+import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
 /**
  * The Desktops page (FR-14.23) — presence, assignment and revocation for every registered
@@ -339,7 +352,7 @@ import { useDesktopStore, type Desktop, type MintedCode } from '../../store/desk
  * introducing it here for one page would be a bigger change than the page.
  */
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const appStore = useAppStore()
 const desktopStore = useDesktopStore()
 const { showSnackbar } = useSnackbar()
@@ -400,6 +413,29 @@ function formatSkew(ms?: number) {
   const m = Math.round(s / 60)
   if (Math.abs(m) < 60) return `${m > 0 ? '+' : ''}${m}m`
   return `${m > 0 ? '+' : ''}${(m / 60).toFixed(1)}h`
+}
+
+// ── Update recovery (lgr#999) ───────────────────────────────────────────────────────────────
+function recoveryColor(r: DesktopUpdateRecovery) {
+  return r.kind === 'crash_loop' ? 'error' : r.kind === 'rolled_back' ? 'warning' : 'info'
+}
+function recoveryLabel(r: DesktopUpdateRecovery) {
+  const params = { version: r.version, fallback: r.fallback || '—' }
+  if (r.kind === 'rolled_back') return t('desktops.recovery.rolledBack', params)
+  if (r.kind === 'crash_loop') {
+    return t(r.reason === 'managed' ? 'desktops.recovery.crashLoopManaged' : 'desktops.recovery.crashLoop', params)
+  }
+  return t('desktops.recovery.noRollbackKept', params)
+}
+/** The tooltip: why, how many starts failed, what happens to that version now, and when. */
+function recoveryDetails(r: DesktopUpdateRecovery) {
+  const lines: string[] = []
+  // A reason a newer desktop sends and this page does not know yet is left out, not shown raw.
+  if (r.reason && te(`desktops.recovery.reason.${r.reason}`)) lines.push(t(`desktops.recovery.reason.${r.reason}`))
+  if (r.failedStarts) lines.push(t('desktops.recovery.failedStarts', { count: r.failedStarts }))
+  if (r.kind === 'rolled_back') lines.push(t('desktops.recovery.skipped', { version: r.version }))
+  lines.push(t('desktops.recovery.reportedAt', { time: formatDateTime(r.reportedAt) }))
+  return lines
 }
 
 // ── Fiscal devices, for the assign dialog ───────────────────────────────────────────────────

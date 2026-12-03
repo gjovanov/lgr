@@ -372,11 +372,16 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    * (`PUT /org/:orgId/desktops/:id {startPath}`) never reached a running till, and a desktop
    * enrolled with a one-time code (which carries none) always opened `/`. The shell reports itself
    * after every reconnect, so this is where it catches up. An older shell ignores the field.
+   *
+   * lgr#999: and what an update owes the admin (`updateRecovery`: a crash-looping update rolled
+   * back, a crash loop nothing on the machine could undo, an update installed without its way back).
+   * The shell keeps sending it until the answer says `updateRecovery: 'received'`; a hub from before
+   * #999 drops the field and never says so, so nothing is lost across that version skew.
    */
   .put(
     '/self',
     async ({ body, desktop, headers }: any) => {
-      await reportSelf(desktop, { ...body, ip: clientIp(headers) })
+      const { recoveryReceived } = await reportSelf(desktop, { ...body, ip: clientIp(headers) })
       return {
         ok: true,
         serverTime: new Date().toISOString(),
@@ -384,6 +389,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
           fiscalDeviceIds: (desktop.fiscalDeviceIds ?? []).map(String),
           startPath: desktop.startPath ?? '',
         },
+        ...(recoveryReceived ? { updateRecovery: 'received' } : {}),
       }
     },
     {
@@ -404,6 +410,18 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
           }),
         ),
         clientTime: t.Optional(t.String({ maxLength: 40 })),
+        // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
+        // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
+        updateRecovery: t.Optional(
+          t.Object({
+            kind: t.Optional(t.String({ maxLength: 64 })),
+            version: t.Optional(t.String({ maxLength: 64 })),
+            fallback: t.Optional(t.String({ maxLength: 64 })),
+            failedStarts: t.Optional(t.Number()),
+            reason: t.Optional(t.String({ maxLength: 64 })),
+            at: t.Optional(t.Number()),
+          }),
+        ),
       }),
     },
   )

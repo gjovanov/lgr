@@ -64,17 +64,29 @@ pub fn platform() -> Option<&'static str> {
     }
 }
 
+/// What follows the version in the name of the update file for `platform`.
+pub fn artifact_tail(platform: &str) -> Option<&'static str> {
+    match platform {
+        "windows-x86_64" => Some("_x64-setup.exe"),
+        "darwin-aarch64" => Some("_aarch64.app.tar.gz"),
+        "darwin-x86_64" => Some("_x64.app.tar.gz"),
+        _ => None,
+    }
+}
+
 /// How the release names the update file of `version` for `platform`. The hub's
 /// `UPDATER_INSTALLERS` matches the same suffixes, and the release pipeline produces them.
 ///
 /// ⚠ The version sits between `_` and `_`, so `0.1.6` can never match a file of `10.1.6` or `0.1.60`.
 pub fn artifact_suffix(platform: &str, version: &str) -> Option<String> {
-    match platform {
-        "windows-x86_64" => Some(format!("_{version}_x64-setup.exe")),
-        "darwin-aarch64" => Some(format!("_{version}_aarch64.app.tar.gz")),
-        "darwin-x86_64" => Some(format!("_{version}_x64.app.tar.gz")),
-        _ => None,
-    }
+    artifact_tail(platform).map(|tail| format!("_{version}{tail}"))
+}
+
+/// lgr#999 — the tail of a kept installer's name on the one platform whose installer a crash loop
+/// re-runs: Windows' per-user NSIS installer, silently and without elevating
+/// (`rollback::INSTALLER_ARGS`). `None` elsewhere, where a crash loop is reported instead.
+pub fn rollback_tail() -> Option<&'static str> {
+    platform().filter(|p| *p == "windows-x86_64").and_then(artifact_tail)
 }
 
 /// Check `data` against `signature` (the `.sig` file's base64) with the pinned `pubkey`, and that
@@ -309,12 +321,18 @@ fn platform_signature(bytes: &[u8], suffix: &str, scratch: &std::path::Path) -> 
     // writes or unpacks its own copy), so nothing can swap the file between this check and the run.
     let path = scratch.join(format!("lgr-desktop-update{suffix}"));
     std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let result = platform_signature_of(&path, scratch);
+    let _ = std::fs::remove_file(&path);
+    result
+}
 
+/// The platform signature check on the file at `path`, as it is on disk: a copy of bytes about
+/// to be installed (`platform_signature`), or the kept installer a rollback is about to run.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn platform_signature_of(path: &std::path::Path, scratch: &std::path::Path) -> Result<String, String> {
     #[cfg(windows)]
     let result = {
-        let r = authenticode(&path);
-        let _ = std::fs::remove_file(&path);
-        let sig = r?;
+        let sig = authenticode(path)?;
         if !sig.trusted() {
             return Err(format!("authenticode_untrusted: status={} subject={}", sig.status, sig.subject));
         }
@@ -325,8 +343,7 @@ fn platform_signature(bytes: &[u8], suffix: &str, scratch: &std::path::Path) -> 
     let result = {
         let dir = scratch.join("lgr-desktop-update-unpacked");
         let _ = std::fs::remove_dir_all(&dir);
-        let r = unpack_app(&path, &dir).and_then(|app| developer_id(&app));
-        let _ = std::fs::remove_file(&path);
+        let r = unpack_app(path, &dir).and_then(|app| developer_id(&app));
         let _ = std::fs::remove_dir_all(&dir);
         let id = r?;
         if !id.trusted() {
@@ -339,12 +356,19 @@ fn platform_signature(bytes: &[u8], suffix: &str, scratch: &std::path::Path) -> 
     };
 
     #[cfg(not(any(windows, target_os = "macos")))]
-    let result = {
-        let _ = std::fs::remove_file(&path);
-        Err("updater_unsupported_platform".to_string())
-    };
+    let result = Err("updater_unsupported_platform".to_string());
 
     result
+}
+
+/// minisign against the pinned key, bound to `version` for THIS build's platform. Returns the
+/// suffix it bound the signature to.
+fn signed_here(bytes: &[u8], signature: &str, version: &str) -> Result<String, String> {
+    let key = pubkey().ok_or("updater_not_configured")?;
+    let platform = platform().ok_or("updater_unsupported_platform")?;
+    let suffix = artifact_suffix(platform, version).ok_or("updater_unsupported_platform")?;
+    verify_minisign(bytes, signature, key, &suffix)?;
+    Ok(suffix)
 }
 
 /// Both checks on bytes already in hand, for THIS build's platform. Shared by the install path
@@ -355,11 +379,112 @@ pub fn verify_installer(
     version: &str,
     scratch: &std::path::Path,
 ) -> Result<String, String> {
-    let key = pubkey().ok_or("updater_not_configured")?;
-    let platform = platform().ok_or("updater_unsupported_platform")?;
-    let suffix = artifact_suffix(platform, version).ok_or("updater_unsupported_platform")?;
-    verify_minisign(bytes, signature, key, &suffix)?;
+    let suffix = signed_here(bytes, signature, version)?;
     platform_signature(bytes, &suffix, scratch)
+}
+
+/// lgr#999 — both checks on a file on disk: the kept installer a rollback is about to run. The
+/// platform's check reads that very file, so what passed is what runs.
+pub fn verify_installer_file(
+    path: &std::path::Path,
+    signature: &str,
+    version: &str,
+    scratch: &std::path::Path,
+) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    signed_here(&bytes, signature, version)?;
+    platform_signature_of(path, scratch)
+}
+
+/// lgr#999 — the checks a kept installer is held to: an update's own, against the anchors compiled
+/// into this binary, never anything the hub or a file beside the installer says.
+pub struct Pinned {
+    /// Where a check may put what it needs on disk.
+    pub scratch: std::path::PathBuf,
+}
+
+impl crate::rollback::Verify for Pinned {
+    fn signed(&self, bytes: &[u8], signature: &str, version: &str) -> Result<(), String> {
+        signed_here(bytes, signature, version).map(|_| ())
+    }
+    fn bytes(&self, bytes: &[u8], signature: &str, version: &str) -> Result<String, String> {
+        verify_installer(bytes, signature, version, &self.scratch)
+    }
+    fn file(&self, path: &std::path::Path, signature: &str, version: &str) -> Result<String, String> {
+        verify_installer_file(path, signature, version, &self.scratch)
+    }
+}
+
+/// The largest installer a fetch accepts. A release's NSIS installer is a few tens of MB.
+const INSTALLER_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// A minisign signature file is a few hundred bytes of base64 (the hub's `SIG_MAX_BYTES`).
+const SIGNATURE_MAX_BYTES: u64 = 4096;
+
+/// lgr#999 — one file of a published release, from the hub this desktop is registered with, with
+/// the same trust as every other request to it (`trust::client_for`).
+fn fetch_release_file(server_url: &str, token: &str, url: &str, cap: u64) -> Result<Vec<u8>, crate::rollback::FetchError> {
+    use crate::rollback::FetchError;
+    use std::io::Read;
+    let client = crate::trust::client_for(server_url, std::time::Duration::from_secs(300)).map_err(FetchError::Failed)?;
+    let res = crate::trust::desktop_headers(client.get(url), server_url, token)
+        .send()
+        .map_err(|e| FetchError::Failed(e.to_string()))?;
+    let status = res.status();
+    if !status.is_success() {
+        let said = format!("HTTP {} for {url}", status.as_u16());
+        // 404: not a published release there (or a master, which serves only the one it keeps);
+        // 503: downloads are not configured on that server.
+        return Err(match status.as_u16() {
+            404 | 503 => FetchError::NotServed(said),
+            _ => FetchError::Failed(said),
+        });
+    }
+    if res.content_length().is_some_and(|n| n > cap) {
+        return Err(FetchError::Failed(format!("{url} is larger than {cap} bytes")));
+    }
+    let mut body = Vec::new();
+    res.take(cap + 1).read_to_end(&mut body).map_err(|e| FetchError::Failed(e.to_string()))?;
+    if body.len() as u64 > cap {
+        return Err(FetchError::Failed(format!("{url} is larger than {cap} bytes")));
+    }
+    Ok(body)
+}
+
+/// lgr#999 — before installing `update`: keep the installer of `fallback`, the last known good
+/// version, as the way back (fetched from the hub and verified when it is not kept already), and
+/// `update`'s own verified bytes as the candidate, which becomes the way back once it reaches the
+/// UI. The version kept, or why none could be.
+///
+/// ⚠ Never stops the update: without a kept installer a crash loop is reported instead, which is
+/// where every till stood before #999.
+fn keep_the_way_back(
+    app: &tauri::AppHandle,
+    server_url: &str,
+    token: &str,
+    tail: &'static str,
+    fallback: &str,
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+) -> Result<String, crate::rollback::NotKept> {
+    use crate::rollback::{self, not_kept, FetchError, Kept, NotKept, Role};
+    let dir = crate::paths::local_dir(app).map_err(|e| NotKept::new(not_kept::CANNOT_STORE, e))?;
+    let kept = Kept::new(dir.clone(), tail);
+    let way_back = rollback::ensure_last_good(&kept, fallback, &Pinned { scratch: dir }, || {
+        let offered = update.download_url.as_str();
+        let url = rollback::fallback_installer_url(server_url, offered, &update.version, fallback, tail)
+            .ok_or_else(|| FetchError::NotServed(format!("no release file name to go by in {offered}")))?;
+        let installer = fetch_release_file(server_url, token, &url, INSTALLER_MAX_BYTES)?;
+        let signature = fetch_release_file(server_url, token, &format!("{url}.sig"), SIGNATURE_MAX_BYTES)?;
+        let signature = String::from_utf8(signature).map_err(|_| FetchError::Failed("signature_unreadable".into()))?;
+        Ok((installer, signature.trim().to_string()))
+    });
+    if let Err(e) = kept.store(Role::Candidate, &update.version, bytes, &update.signature) {
+        // Then the next update fetches this version's installer from the hub instead.
+        app.state::<crate::AppState>()
+            .logger
+            .warn(&format!("update: {} not kept as the next way back: {e}", update.version));
+    }
+    way_back.map(|k| k.version)
 }
 
 /// Download `version` through the hub, verify it, and install it (FR-14.28).
@@ -446,9 +571,27 @@ pub fn install(
         .map_err(|e| format!("download_failed: {e}"))?;
     let scratch = crate::paths::local_dir(app)?;
     let proven = verify_installer(&bytes, &update.signature, version, &scratch)?;
-    app.state::<crate::AppState>()
-        .logger
-        .info(&format!("{log}: {version} verified (minisign + {proven})"));
+    let logger = &app.state::<crate::AppState>().logger;
+    logger.info(&format!("{log}: {version} verified (minisign + {proven})"));
+
+    // lgr#999 — the way back, kept before the way forward. `begin_attempt` has run, so the last
+    // known good version is the one this goes back to: the running one, unless it is itself on
+    // trial. Only where a crash loop can re-run a kept installer (`rollback_tail`).
+    let fallback = crate::update::load_state(app).last_known_good;
+    let unkept = match rollback_tail().map(|tail| keep_the_way_back(app, server_url, &token, tail, &fallback, &update, &bytes)) {
+        Some(Ok(kept)) => {
+            logger.info(&format!("{log}: {kept}'s installer is kept, to go back to if {version} crash-loops"));
+            None
+        }
+        Some(Err(why)) => {
+            logger.warn(&format!(
+                "{log}: no rollback kept for {version}: {} ({}); it installs anyway, and a crash loop of it is reported",
+                why.reason, why.detail
+            ));
+            Some(crate::update::RecoveryReport::no_rollback_kept(version, &fallback, why.reason, crate::update::now_unix()))
+        }
+        None => None,
+    };
 
     // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
     // installer replaces the app. The decision refused a command in flight, but the download took
@@ -458,11 +601,24 @@ pub fn install(
         return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
     }
 
+    // lgr#999 — an update installed without the way back says so, once: written BEFORE the
+    // install, because on Windows the plugin exits this process from inside it. The newest report
+    // is the one the hub needs; if the install fails, nothing was installed without a net, and
+    // whatever was owed before is owed again.
+    let before = unkept.as_ref().map(|r| crate::update::change_state(app, |s| s.report.replace(r.clone())));
+
     // ⚠ Before the install: on Windows the plugin exits the process from inside it, and an ephemeral
     // desktop restarting into its update must not unregister on the way (`should_unregister`).
     crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
     update.install(bytes).map_err(|e| {
         crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let (Some(ours), Some(before)) = (unkept, before) {
+            crate::update::change_state(app, |s| {
+                if s.report.as_ref() == Some(&ours) {
+                    s.report = before;
+                }
+            });
+        }
         format!("install_failed: {e}")
     })?;
 

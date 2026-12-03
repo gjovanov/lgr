@@ -5159,7 +5159,28 @@
     },
     "rotateTitle": "Rotate the key for {name}?",
     "rotateWarning": "This invalidates that desktop's key immediately, and it cannot fetch a new one by itself. The machine stops authenticating: its presence goes offline and its fiscal bridge stops. Somebody has to re-enroll it there with a new registration code.",
-    "rotateConfirm": "Rotate and lock out"
+    "rotateConfirm": "Rotate and lock out",
+    "recovery": {
+      "rolledBack": "Rolled back from {version} to {fallback}",
+      "crashLoop": "Crash loop on {version}: reinstall needed",
+      "crashLoopManaged": "Crash loop on {version}, managed install: reinstall needed",
+      "noRollbackKept": "No rollback kept for {version}",
+      "failedStarts": "Starts in a row that did not open the app: {count}",
+      "skipped": "This desktop will not install {version} again. It takes the next newer version.",
+      "reportedAt": "Reported {time}",
+      "reason": {
+        "managed": "A managed (per-machine) install never installs anything by itself.",
+        "no_rollback_kept": "No installer of the previous version was kept on this machine.",
+        "kept_installer_invalid": "The kept installer of the previous version failed its signature check, so it was not run.",
+        "rollback_failed": "Going back to the previous version did not work.",
+        "unsupported_platform": "Only the per-user install on Windows can go back by itself.",
+        "no_version": "There was no previous version to keep.",
+        "not_served": "The server does not offer the installer of the previous version.",
+        "fetch_failed": "The installer of the previous version could not be downloaded.",
+        "invalid": "The installer of the previous version failed its signature check.",
+        "cannot_store": "The installer of the previous version could not be saved on this machine."
+      }
+    }
   },
   "identity": {
     "toAccount": "Open my account",

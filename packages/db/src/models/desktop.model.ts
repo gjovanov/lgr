@@ -2,6 +2,25 @@ import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
 import { replicate } from '../replication/declare.js'
 
+/** What `PUT /api/desktop/v1/self` carries as `updateRecovery` (lgr#999), as stored. */
+export interface IDesktopUpdateRecovery {
+  /**
+   * `rolled_back`: `version` crash-looped and the kept installer put `fallback` back.
+   * `crash_loop`: `version` crash-looped and nothing on the machine could undo it (`reason`).
+   * `no_rollback_kept`: `version` was installed without the installer of `fallback` kept.
+   */
+  kind: 'rolled_back' | 'crash_loop' | 'no_rollback_kept'
+  version: string
+  fallback?: string
+  /** Starts in a row that did not reach the UI. */
+  failedStarts?: number
+  reason?: string
+  /** When it happened, by the desktop's clock. */
+  occurredAt?: Date
+  /** When the hub took the report. */
+  reportedAt: Date
+}
+
 /**
  * A registered LGR Desktop: one installation of the desktop client, belonging to one org
  * (FR-14.18).
@@ -93,6 +112,15 @@ export interface IDesktop extends Document {
    */
   updateRequestedAt?: Date
 
+  // ── What an update owes the admin (lgr#999) ───────────────────────────────────────────────
+  /**
+   * The desktop's last update-recovery report, sent once: a crash-looping update it rolled back,
+   * a crash loop it could not undo (a per-machine install, or no kept installer), or an update
+   * installed without its way back kept. Shown on the Desktops page until the desktop reports a
+   * version that has moved past it (`updateRecoveryIsCurrent`).
+   */
+  updateRecovery?: IDesktopUpdateRecovery
+
   createdAt: Date
   updatedAt: Date
 }
@@ -139,6 +167,22 @@ const desktopSchema = new Schema<IDesktop>(
     fiscalDeviceIds: { type: [{ type: Schema.Types.ObjectId, ref: 'FiscalDevice' }], default: [] },
     startPath: String,
     updateRequestedAt: Date,
+
+    updateRecovery: {
+      type: new Schema(
+        {
+          kind: { type: String, enum: ['rolled_back', 'crash_loop', 'no_rollback_kept'], required: true },
+          version: { type: String, required: true },
+          fallback: String,
+          failedStarts: Number,
+          reason: String,
+          occurredAt: Date,
+          reportedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true },
 )
@@ -168,7 +212,7 @@ desktopSchema.index({ ephemeral: 1, lastSeenAt: 1 })
 replicate(desktopSchema, {
   class: 'S',
   // The registry moves with the org, so a till keeps its id; its presence is the node's it talks to.
-  home: ['name', 'nameAdminSet', 'machineId', 'installationId', 'os', 'hostname', 'publicKey', 'keyEpoch', 'keyRotatedAt', 'status', 'ephemeral', 'ephemeralTtlSec', 'enrollKeyId', 'enrolledBy', 'enrolledAt', 'revokedAt', 'revokedBy', 'revokeReason', 'appVersion', 'capabilities', 'fiscalDeviceIds', 'startPath', 'updateRequestedAt', 'createdAt', 'updatedAt'],
+  home: ['name', 'nameAdminSet', 'machineId', 'installationId', 'os', 'hostname', 'publicKey', 'keyEpoch', 'keyRotatedAt', 'status', 'ephemeral', 'ephemeralTtlSec', 'enrollKeyId', 'enrolledBy', 'enrolledAt', 'revokedAt', 'revokedBy', 'revokeReason', 'appVersion', 'capabilities', 'fiscalDeviceIds', 'startPath', 'updateRequestedAt', 'updateRecovery', 'createdAt', 'updatedAt'],
   global: [],
   node: ['lastSeenAt', 'lastPresence'],
 })

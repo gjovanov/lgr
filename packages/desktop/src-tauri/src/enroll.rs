@@ -355,13 +355,20 @@ pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, 
 /// of staying connected, not telemetry.
 ///
 /// ⚠ #328: and the answer carries what an admin has assigned to this desktop NOW, which it used to
-/// learn only at enrollment (a one-time code carries no start path at all). Returns the new start
-/// path when it moved (`""`: none, Open LGR goes to `/`).
-pub fn report_self(server_url: &str, app_version: &str, serial_ports: &[String]) -> Result<Option<String>, EnrollError> {
+/// learn only at enrollment (a one-time code carries no start path at all). `start_path` is the new
+/// start path when it moved (`""`: none, Open LGR goes to `/`).
+///
+/// lgr#999: `recovery`, when there is one, rides along; `recovery_received` says the hub has it.
+pub fn report_self(
+    server_url: &str,
+    app_version: &str,
+    serial_ports: &[String],
+    recovery: Option<&crate::update::RecoveryReport>,
+) -> Result<SelfReported, EnrollError> {
     let token = mint_token(server_url)?;
     let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "appVersion": app_version,
         "hostname": crate::settings::hostname(),
         "os": { "platform": std::env::consts::OS, "arch": std::env::consts::ARCH },
@@ -379,29 +386,80 @@ pub fn report_self(server_url: &str, app_version: &str, serial_ports: &[String])
         // The hub records the skew from this so an admin can SEE a till whose clock is wrong.
         "clientTime": chrono::Utc::now().to_rfc3339(),
     });
+    if let Some(r) = recovery {
+        body["updateRecovery"] = serde_json::json!(r);
+    }
 
     let res = crate::trust::desktop_headers(client(server_url)?.put(&url), server_url, &token).json(&body).send()?;
     if !res.status().is_success() {
         return Err(EnrollError("report_failed".into()));
     }
 
+    let answer = res.json::<SelfResponse>().ok();
+    let recovery_received = answer.as_ref().is_some_and(SelfResponse::recovery_received);
     // A hub from before #328 sends no assignment, and the record is left as it is.
-    let Some(assignment) = res.json::<SelfResponse>().ok().and_then(|r| r.assignment) else {
-        return Ok(None);
+    let Some(assignment) = answer.and_then(|r| r.assignment) else {
+        return Ok(SelfReported { start_path: None, recovery_received });
     };
     let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
     // Written only when it changed (`keystore::update` compares), and on the record as it is now.
     let mut moved = None;
     keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
         .map_err(|_| EnrollError("cannot_store_record".into()))?;
-    Ok(moved)
+    Ok(SelfReported { start_path: moved, recovery_received })
 }
 
-/// What `PUT /self` answers (#328).
+/// What `report_self` learned.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SelfReported {
+    /// The start path, when an admin moved it (#328).
+    pub start_path: Option<String>,
+    /// lgr#999 — the hub has the update-recovery report that was sent, and it may be forgotten here.
+    pub recovery_received: bool,
+}
+
+/// lgr#999 — the crash loop of the running build, said by the start guard before the app starts,
+/// because the build may never get as far as presence: `PUT /self` as presence makes it, minus what
+/// only a running app knows, within `timeout` for each of the two requests.
+///
+/// `true` when the hub has it. A hub from before #999 drops the field it does not know and answers
+/// without the acknowledgement, and the report is then kept for presence to send again.
+pub fn report_recovery(
+    server_url: &str,
+    app_version: &str,
+    report: &crate::update::RecoveryReport,
+    timeout: Duration,
+) -> Result<bool, EnrollError> {
+    let token = mint_token_within(server_url, timeout)?;
+    let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "appVersion": app_version,
+        "clientTime": chrono::Utc::now().to_rfc3339(),
+        "updateRecovery": report,
+    });
+    let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.put(&url), server_url, &token)
+        .json(&body)
+        .send()?;
+    if !res.status().is_success() {
+        return Err(EnrollError("report_failed".into()));
+    }
+    Ok(res.json::<SelfResponse>().is_ok_and(|r| r.recovery_received()))
+}
+
+/// What `PUT /self` answers (#328, lgr#999).
 #[derive(serde::Deserialize)]
 struct SelfResponse {
     #[serde(default)]
     assignment: Option<AssignmentResponse>,
+    /// lgr#999 — `"received"` once the hub has the `updateRecovery` that came with the report.
+    #[serde(default, rename = "updateRecovery")]
+    update_recovery: Option<String>,
+}
+
+impl SelfResponse {
+    fn recovery_received(&self) -> bool {
+        self.update_recovery.as_deref() == Some("received")
+    }
 }
 
 /// The hub's assignment into the record: whether anything changed, and the new start path if that
@@ -666,5 +724,25 @@ mod tests {
             serde_json::from_str(r#"{"ok":true,"assignment":{"fiscalDeviceIds":["d1"],"startPath":"/pos"}}"#).unwrap();
         let a = new.assignment.unwrap();
         assert_eq!((a.start_path.as_str(), a.fiscal_device_ids), ("/pos", vec!["d1".to_string()]));
+    }
+
+    /// lgr#999 — an update report is forgotten only once the hub says it has it. A hub from before
+    /// #999 drops the field and says nothing, so the report waits for one that does.
+    #[test]
+    fn an_update_report_is_forgotten_only_when_the_hub_says_it_has_it() {
+        let parse = |s: &str| serde_json::from_str::<SelfResponse>(s).unwrap().recovery_received();
+        assert!(parse(r#"{"ok":true,"assignment":{"startPath":"/"},"updateRecovery":"received"}"#));
+        assert!(!parse(r#"{"ok":true,"assignment":{"startPath":"/"}}"#), "a hub from before #999");
+        assert!(!parse(r#"{"ok":true,"updateRecovery":"something else"}"#));
+    }
+
+    /// lgr#999 — the report as `PUT /self` carries it, in the names the hub reads.
+    #[test]
+    fn an_update_report_is_sent_in_the_hubs_names() {
+        let r = crate::update::RecoveryReport::no_rollback_kept("1.1.0", "1.0.0", "not_served", 1_800_000_000);
+        let v = serde_json::json!(r);
+        assert_eq!(v["kind"], "no_rollback_kept");
+        assert_eq!((v["version"].as_str(), v["fallback"].as_str()), (Some("1.1.0"), Some("1.0.0")));
+        assert_eq!((v["failedStarts"].as_u64(), v["reason"].as_str(), v["at"].as_i64()), (Some(0), Some("not_served"), Some(1_800_000_000)));
     }
 }

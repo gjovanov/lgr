@@ -96,5 +96,7 @@ by whoever manages the Mac.
 Mac archive, so the hub offers Macs nothing for that version.
 
 ## What is not covered yet
-- **Crash-loop rollback**: the state is recorded (`update.rs#UpdateState`) and logged, but nothing
-  reinstalls the last known good version yet.
+- **Crash-loop rollback** (lgr#999) re-runs the kept installer of the last good version on the
+  Windows per-user build only, and is not yet proven on a real guest. The MSI, macOS and Linux
+  report a crash loop and are reinstalled by whoever manages them
+  ([architecture](../architecture/desktop.md), "When an update does not start").

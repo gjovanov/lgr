@@ -187,7 +187,12 @@ const FINAL_ERRORS: &[&str] = &[
     "offer_changed",
     "updater_not_configured",
     "updater_unsupported_platform",
+    // lgr#999: it crash-looped here and was rolled back from. Only a newer version ends that.
+    REFUSED_AFTER_CRASH_LOOP,
 ];
+
+/// lgr#999 — the answer of an attempt at the version a crash loop rolled back from (`refuses`).
+pub const REFUSED_AFTER_CRASH_LOOP: &str = "refused_after_crash_loop";
 
 pub fn is_final_error(err: &str) -> bool {
     FINAL_ERRORS
@@ -599,60 +604,318 @@ impl Deferrals {
     }
 }
 
-/// Crash-loop rollback state (FR-14.28).
+/// Are `a` and `b` the same version? Both must parse: an unreadable version is no version at all.
+pub fn same_version(a: &str, b: &str) -> bool {
+    match (parse_version(a), parse_version(b)) {
+        (Some(x), Some(y)) => compare(&x, &y) == std::cmp::Ordering::Equal,
+        _ => false,
+    }
+}
+
+/// lgr#999 — what the hub is told, once, when an update went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryKind {
+    /// The crash-looping version was replaced by the last known good one, with its kept installer.
+    RolledBack,
+    /// It crash-looped and nothing on this machine could put the last good version back: whoever
+    /// manages it reinstalls (`reason` says why).
+    CrashLoop,
+    /// An update went ahead without the last good version's installer kept beside it, so a crash
+    /// loop of it would have nothing to go back to. ⚠ Never worse than before #999: the update
+    /// still installs.
+    NoRollbackKept,
+}
+
+/// lgr#999 — the report itself, as `PUT /api/desktop/v1/self` carries it (`updateRecovery`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryReport {
+    pub kind: RecoveryKind,
+    /// The version that crash-looped, or, for `NoRollbackKept`, the one installed without a net.
+    pub version: String,
+    /// The last known good version: what it went back to, or would have.
+    #[serde(default)]
+    pub fallback: String,
+    /// Starts in a row that did not reach the UI, the one that acted included.
+    #[serde(default)]
+    pub failed_starts: u32,
+    /// Why there was no rollback (`recovery_reason`); empty for `RolledBack`.
+    #[serde(default)]
+    pub reason: String,
+    /// Unix seconds, by this machine's clock.
+    #[serde(default)]
+    pub at: i64,
+}
+
+impl RecoveryReport {
+    /// lgr#999 — `version` is being installed without the installer of `fallback` kept beside it,
+    /// for `reason` (`rollback::not_kept`).
+    pub fn no_rollback_kept(version: &str, fallback: &str, reason: &str, now: i64) -> Self {
+        Self {
+            kind: RecoveryKind::NoRollbackKept,
+            version: version.to_string(),
+            fallback: fallback.to_string(),
+            failed_starts: 0,
+            reason: reason.to_string(),
+            at: now,
+        }
+    }
+}
+
+/// lgr#999 — the reasons a report gives, as the Desktops page translates them.
+pub mod recovery_reason {
+    /// A per-machine install (the MSI, or a Mac app this user cannot write): it never installs
+    /// anything itself, so it only reports.
+    pub const MANAGED: &str = "managed";
+    /// No installer of the last good version was kept here.
+    pub const NO_ROLLBACK_KEPT: &str = "no_rollback_kept";
+    /// The kept installer failed its re-verification, so it was never run.
+    pub const KEPT_INSTALLER_INVALID: &str = "kept_installer_invalid";
+    /// The kept installer was handed over, and the refused build started again; or it could not
+    /// even be started. Not tried a second time.
+    pub const ROLLBACK_FAILED: &str = "rollback_failed";
+    /// Only the Windows per-user installer can be re-run; elsewhere a crash loop is reported.
+    pub const UNSUPPORTED_PLATFORM: &str = "unsupported_platform";
+}
+
+/// Crash-loop state (FR-14.28, lgr#999), in `update-state.json`.
 ///
 /// ⚠ `last_known_good` is written **before** the attempt. Writing it after a successful start
 /// sounds tidier and leaves a crash loop with nothing to roll back to — which is the entire
 /// failure this exists for.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+///
+/// ⚠ **Backward compatible, field by field** (`#[serde(default)]` on the struct): a till on 0.1.15
+/// updates into this with a file that has only the first four fields, and every new one starts
+/// empty. Nothing may be renamed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdateState {
     pub last_known_good: String,
-    /// The version currently being attempted, if any.
+    /// The version on trial: handed to its installer by this shell, or found running newer than
+    /// `last_known_good` without it (`on_start`). Cleared when it reaches the UI.
     pub attempting: String,
-    /// Consecutive starts that did not reach "the UI came up".
+    /// Starts of `attempting` in a row that did not reach the UI. ⚠ Counted at the TOP of
+    /// `main()`, before the start, so a build that dies in setup or in a plugin's init counts too.
     pub consecutive_failed_starts: u32,
-    /// Set once a rollback has been reported to the hub, so it is reported once.
+    /// lgr#999 — the crash loop of `attempting` has been dealt with: rolled back or reported. It
+    /// goes to the hub once (`report`), and nothing acts on it again for this trial.
     pub rollback_reported: bool,
+    /// lgr#999 — a version that crash-looped here and was rolled back from. The loop never offers
+    /// or installs it again until a version newer than it appears (`refuses`).
+    pub refused: String,
+    /// lgr#999 — the rollback was handed to the kept installer. ⚠ Set BEFORE the handover: if the
+    /// refused build starts again, the installer did not take, and it is not run a second time.
+    pub rollback_handed_over: bool,
+    /// lgr#999 — the report the hub has not acknowledged yet. Kept until it has, so a till that is
+    /// offline for a week still says so when it comes back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<RecoveryReport>,
 }
 
-/// How many failed starts in a row before reverting.
+/// How many starts in a row without reaching the UI before the last known good version is put back.
 pub const CRASH_LOOP_LIMIT: u32 = 3;
 
+/// What the start guard found (lgr#999), for `main()` to act on and to log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard {
+    /// Not on trial: a proven version, or one this shell is not trying.
+    Proven,
+    /// On trial: this is start `n` in a row that has not reached the UI yet, this one included.
+    Trial(u32),
+    /// The kept installer put this version back in place of `from`, which crash-looped.
+    RolledBack { from: String },
+    /// The crash loop's limit: run the kept installer of `fallback`, silently, and exit.
+    RollBack { fallback: String, starts: u32 },
+    /// The crash loop's limit, and nothing here can put the last good version back: start as
+    /// usual (it may well fail again) and report it.
+    ReportOnly { reason: &'static str, starts: u32 },
+}
+
+/// What the start guard may do on this machine (lgr#999).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartEnv {
+    /// A per-user install (`InstallKind::may_self_install`). A per-machine one only reports.
+    pub may_self_install: bool,
+    /// This platform's installer can be re-run silently, per user: Windows' NSIS only.
+    pub can_roll_back: bool,
+}
+
+/// Why a kept installer cannot be run (lgr#999).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeptError {
+    /// None was kept for that version.
+    Missing,
+    /// One was, and it failed a check an update makes: never run.
+    Invalid(String),
+}
+
 impl UpdateState {
-    /// Call before launching a new version.
+    /// Call before handing a new version to its installer.
     pub fn begin_attempt(&mut self, running: &str, candidate: &str) {
-        // Only record a GOOD version — one that actually started. Recording the candidate would
-        // make the thing we are rolling back from the thing we roll back to.
-        if !running.is_empty() && parse_version(running).is_some() {
+        // Only record a GOOD version: one that reached the UI. Recording the candidate would make
+        // the thing we are rolling back from the thing we roll back to.
+        //
+        // ⚠ lgr#999: nor the running version while it is itself on trial. A build whose UI never
+        // comes up still runs its update loop, and could otherwise install a newer one and name
+        // ITSELF the version to go back to.
+        if parse_version(running).is_some() && !same_version(&self.attempting, running) {
             self.last_known_good = running.to_string();
         }
         self.attempting = candidate.to_string();
         self.consecutive_failed_starts = 0;
         self.rollback_reported = false;
+        self.rollback_handed_over = false;
+        // A version newer than the refused one is what ends the refusal.
+        if is_upgrade(&self.refused, candidate) {
+            self.refused.clear();
+        }
     }
 
-    /// Call when the UI reports ready (C08's `shell_ready`).
+    /// Call when the UI reports ready (C08's `shell_ready`): the running version is good.
     pub fn mark_started(&mut self, running: &str) {
         self.consecutive_failed_starts = 0;
         self.attempting = String::new();
+        self.rollback_handed_over = false;
         if parse_version(running).is_some() {
             self.last_known_good = running.to_string();
+            // The refused build (or a newer one) runs here after all, put back by hand: whatever
+            // the refusal protected against is not this machine's problem any more.
+            if !self.refused.is_empty() && !is_upgrade(running, &self.refused) {
+                self.refused.clear();
+            }
         }
     }
 
-    /// Call on a start that never reached ready. Returns the version to revert to, if it is time.
-    pub fn mark_failed_start(&mut self) -> Option<String> {
-        self.consecutive_failed_starts += 1;
-        if self.consecutive_failed_starts < CRASH_LOOP_LIMIT {
+    /// lgr#999 — is `offered` the build a crash loop rolled back from? Never offered or installed
+    /// again: a version newer than it is a different build, and the refusal ends with it.
+    pub fn refuses(&self, offered: &str) -> bool {
+        same_version(&self.refused, offered)
+    }
+
+    /// lgr#999 — the start guard, at the top of `main()`: count this start when `running` is on
+    /// trial, and at `CRASH_LOOP_LIMIT` decide what to do. Pure: `kept` re-verifies the kept
+    /// installer of the version it is given, and is asked only when a rollback is possible at all.
+    ///
+    /// ⚠ **Counted only while the running version is the one on trial.** The last good version
+    /// starting again (after a rollback, or because the installer never took) is not a failed start
+    /// of the update.
+    ///
+    /// ⚠ The limit is counted in STARTS, at the start: the third start in a row that has not
+    /// reached the UI is the rollback, so a crash-looping build gets two starts to come up.
+    ///
+    /// A version found running newer than `last_known_good` without this shell having handed it to
+    /// an installer (IT's MSI, a person running a newer installer by hand) is put on trial too.
+    /// Without that, a per-machine install, which never installs anything itself, could never see
+    /// its crash loop at all.
+    pub fn on_start(
+        &mut self,
+        running: &str,
+        env: StartEnv,
+        kept: impl FnOnce(&str) -> Result<(), KeptError>,
+        now: i64,
+    ) -> Guard {
+        if !same_version(&self.attempting, running) {
+            if self.rollback_handed_over && same_version(&self.last_known_good, running) {
+                // The kept installer put the last good version back. It counts nothing: it is proven.
+                self.rollback_handed_over = false;
+                return Guard::RolledBack { from: self.attempting.clone() };
+            }
+            if self.last_known_good.is_empty() || !is_upgrade(&self.last_known_good, running) {
+                return Guard::Proven;
+            }
+            self.attempting = running.to_string();
+            self.consecutive_failed_starts = 0;
+            self.rollback_reported = false;
+            self.rollback_handed_over = false;
+        }
+        self.consecutive_failed_starts = self.consecutive_failed_starts.saturating_add(1);
+        let starts = self.consecutive_failed_starts;
+
+        if self.rollback_handed_over {
+            // ⚠ The rollback was handed over and this is the refused build again: it did not take.
+            // Said once, never retried: an installer that fails every time must not run on every
+            // start.
+            self.rollback_handed_over = false;
+            return self.report_only(running, recovery_reason::ROLLBACK_FAILED, starts, now);
+        }
+        if starts < CRASH_LOOP_LIMIT || self.rollback_reported {
+            return Guard::Trial(starts);
+        }
+        self.rollback_reported = true;
+
+        if !env.may_self_install {
+            // ⚠ Never elevate: a per-machine install reports, and whoever manages it reinstalls.
+            return self.report_only(running, recovery_reason::MANAGED, starts, now);
+        }
+        if !env.can_roll_back {
+            return self.report_only(running, recovery_reason::UNSUPPORTED_PLATFORM, starts, now);
+        }
+        let fallback = self.last_known_good.clone();
+        match kept(&fallback) {
+            Ok(()) => {
+                self.refused = running.to_string();
+                self.rollback_handed_over = true;
+                self.report = Some(RecoveryReport {
+                    kind: RecoveryKind::RolledBack,
+                    version: running.to_string(),
+                    fallback: fallback.clone(),
+                    failed_starts: starts,
+                    reason: String::new(),
+                    at: now,
+                });
+                Guard::RollBack { fallback, starts }
+            }
+            Err(KeptError::Missing) => self.report_only(running, recovery_reason::NO_ROLLBACK_KEPT, starts, now),
+            Err(KeptError::Invalid(_)) => {
+                self.report_only(running, recovery_reason::KEPT_INSTALLER_INVALID, starts, now)
+            }
+        }
+    }
+
+    fn report_only(&mut self, running: &str, reason: &'static str, starts: u32, now: i64) -> Guard {
+        self.report = Some(RecoveryReport {
+            kind: RecoveryKind::CrashLoop,
+            version: running.to_string(),
+            fallback: self.last_known_good.clone(),
+            failed_starts: starts,
+            reason: reason.to_string(),
+            at: now,
+        });
+        Guard::ReportOnly { reason, starts }
+    }
+
+    /// lgr#999 — the kept installer could not even be started (`RollBack` was decided, the
+    /// process was not created): report the crash loop instead, and never try it again.
+    ///
+    /// The refusal stands: the build did crash-loop here, and a person who puts the last good
+    /// version back by hand must not have the loop reinstall it.
+    pub fn rollback_not_started(&mut self, running: &str, now: i64) {
+        self.rollback_handed_over = false;
+        let starts = self.consecutive_failed_starts;
+        self.report_only(running, recovery_reason::ROLLBACK_FAILED, starts, now);
+    }
+
+    /// lgr#999 — a report the RUNNING build should send before it starts: it is the one crash-
+    /// looping, and may never get as far as the presence socket that carries every other report.
+    ///
+    /// ⚠ Only while it is still on trial. Once it has reached the UI, presence delivers the report,
+    /// and a start must not wait on the hub: a till starting offline would pay for it every time.
+    pub fn report_due_at_start(&self, running: &str) -> Option<RecoveryReport> {
+        if !same_version(&self.attempting, running) {
             return None;
         }
-        if self.last_known_good.is_empty() {
-            // ⚠ Nothing to go back to. Reverting to "unknown" would be worse than staying put,
-            // and the Overview still shows the machine as failing.
-            return None;
+        self.report
+            .as_ref()
+            .filter(|r| r.kind == RecoveryKind::CrashLoop && same_version(&r.version, running))
+            .cloned()
+    }
+
+    /// lgr#999 — the hub acknowledged `sent`. Only that report is forgotten: one made since stays.
+    pub fn report_delivered(&mut self, sent: &RecoveryReport) {
+        if self.report.as_ref() == Some(sent) {
+            self.report = None;
         }
-        Some(self.last_known_good.clone())
     }
 }
 
@@ -757,22 +1020,61 @@ pub struct CheckResult {
 /// ⚠ NOT in the keystore directory. This carries no credential, and putting it beside the key
 /// would widen what a machine's secret directory holds for no reason.
 pub fn state_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(crate::paths::local_dir(app)?.join("update-state.json"))
+    Ok(state_path(&crate::paths::local_dir(app)?))
+}
+
+/// `update-state.json` in `dir`: what the start guard uses, before there is an app to ask.
+pub fn state_path(dir: &Path) -> PathBuf {
+    dir.join("update-state.json")
 }
 
 pub fn load_state(app: &tauri::AppHandle) -> UpdateState {
-    state_file(app)
+    state_file(app).map(|p| read_state(&p)).unwrap_or_default()
+}
+
+/// ⚠ An unreadable file is a fresh state: a torn write must not stop a till from starting.
+pub fn read_state(path: &Path) -> UpdateState {
+    std::fs::read_to_string(path)
         .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 
-pub fn save_state(app: &tauri::AppHandle, state: &UpdateState) {
-    if let Ok(path) = state_file(app) {
-        if let Ok(text) = serde_json::to_string_pretty(state) {
-            let _ = std::fs::write(path, text);
-        }
+/// Whole, through a temporary file, as the promise is saved (`save_request`): a torn write leaves
+/// the old state, never half of one.
+fn write_state(path: &Path, state: &UpdateState) {
+    let Ok(text) = serde_json::to_string_pretty(state) else { return };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// One read-modify-write of the state at a time in this process.
+///
+/// ⚠ lgr#999: the state has more than one writer now (the start guard, `shell_ready`, an install,
+/// and the presence thread acknowledging a report), and a write that started from an older read
+/// would drop the others' changes: a refusal or a report lost to a race.
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Change the state at `path` and save it, written only if it changed.
+pub fn change_state_at<R>(path: &Path, change: impl FnOnce(&mut UpdateState) -> R) -> R {
+    let _hold = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let before = read_state(path);
+    let mut state = before.clone();
+    let out = change(&mut state);
+    if state != before {
+        write_state(path, &state);
+    }
+    out
+}
+
+/// `change_state_at` on this app's file. Without one (no local directory) the change is made on
+/// a fresh state and kept nowhere, as a load would have read it.
+pub fn change_state<R>(app: &tauri::AppHandle, change: impl FnOnce(&mut UpdateState) -> R) -> R {
+    match state_file(app) {
+        Ok(path) => change_state_at(&path, change),
+        Err(_) => change(&mut UpdateState::default()),
     }
 }
 
@@ -828,6 +1130,11 @@ fn attempt(
         // Covers downgrades, equality and unparseable tags in one place.
         return Err("not_an_upgrade".into());
     }
+    // lgr#999 — the check filters the offer too (`run_update_check`); this is the backstop for a
+    // promise or a press of Install made before the crash loop.
+    if load_state(app).refuses(candidate) {
+        return Err(REFUSED_AFTER_CRASH_LOOP.into());
+    }
 
     // A different candidate starts its own deferral count.
     pending.deferrals.target(candidate);
@@ -848,9 +1155,7 @@ fn attempt(
                 return Err(INSTALL_IN_PROGRESS.into());
             }
             // ⚠ BEFORE the attempt. Written afterwards, a crash loop has nothing to roll back to.
-            let mut state = load_state(app);
-            state.begin_attempt(running, candidate);
-            save_state(app, &state);
+            change_state(app, |s| s.begin_attempt(running, candidate));
             pending.handing_over(candidate);
 
             let handed = hand_to_installer(app, candidate, origin);
@@ -1298,32 +1603,344 @@ mod tests {
         assert_eq!(s.attempting, "1.1.0");
     }
 
-    #[test]
-    fn a_crash_loop_rolls_back_after_three_failed_starts() {
+    // ---- lgr#999: a crash-looping build goes back to its last known good ----
+
+    /// A per-user Windows install: the one place the kept installer is re-run.
+    const PER_USER: StartEnv = StartEnv { may_self_install: true, can_roll_back: true };
+    const MANAGED: StartEnv = StartEnv { may_self_install: false, can_roll_back: true };
+
+    fn kept_ok(_: &str) -> Result<(), KeptError> {
+        Ok(())
+    }
+
+    fn never_asked(v: &str) -> Result<(), KeptError> {
+        panic!("the kept installer of {v} must not be looked at here")
+    }
+
+    /// The state right after 1.0.0 handed 1.1.0 to its installer.
+    fn trying_1_1_0() -> UpdateState {
         let mut s = UpdateState::default();
         s.begin_attempt("1.0.0", "1.1.0");
-        assert_eq!(s.mark_failed_start(), None);
-        assert_eq!(s.mark_failed_start(), None);
-        assert_eq!(s.mark_failed_start(), Some("1.0.0".into()));
+        s
     }
 
     #[test]
-    fn a_successful_start_clears_the_crash_counter() {
-        let mut s = UpdateState::default();
-        s.begin_attempt("1.0.0", "1.1.0");
-        s.mark_failed_start();
+    fn a_start_counts_only_while_the_running_version_is_the_one_on_trial() {
+        let mut s = trying_1_1_0();
+        // The installer never took: 1.0.0 starts again, and that is not a failed start of 1.1.0.
+        for _ in 0..5 {
+            assert_eq!(s.on_start("1.0.0", PER_USER, never_asked, T0), Guard::Proven);
+        }
+        assert_eq!(s.consecutive_failed_starts, 0);
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Trial(1));
+        // `v` is the same version, however the hub spelt it.
+        assert_eq!(s.on_start("v1.1.0", PER_USER, never_asked, T0), Guard::Trial(2));
+    }
+
+    #[test]
+    fn the_third_start_without_the_ui_rolls_back_with_the_kept_installer() {
+        let mut s = trying_1_1_0();
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Trial(1));
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0 + 1), Guard::Trial(2));
+        let mut asked = None;
+        let g = s.on_start(
+            "1.1.0",
+            PER_USER,
+            |v| {
+                asked = Some(v.to_string());
+                Ok(())
+            },
+            T0 + 2,
+        );
+        assert_eq!(g, Guard::RollBack { fallback: "1.0.0".into(), starts: 3 });
+        assert_eq!(asked.as_deref(), Some("1.0.0"), "the LAST GOOD version's installer is the one re-verified");
+        // ⚠ Remembered BEFORE the handover: on success this process never runs again.
+        assert_eq!(s.refused, "1.1.0");
+        assert!(s.rollback_handed_over);
+        assert_eq!(
+            s.report,
+            Some(RecoveryReport {
+                kind: RecoveryKind::RolledBack,
+                version: "1.1.0".into(),
+                fallback: "1.0.0".into(),
+                failed_starts: 3,
+                reason: String::new(),
+                at: T0 + 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_successful_start_clears_the_count() {
+        let mut s = trying_1_1_0();
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Trial(1));
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Trial(2));
         s.mark_started("1.1.0");
         assert_eq!(s.consecutive_failed_starts, 0);
         assert_eq!(s.last_known_good, "1.1.0", "the new version is now the good one");
         assert!(s.attempting.is_empty());
+        // Proven now: its later starts count nothing, crash or not.
+        for _ in 0..5 {
+            assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Proven);
+        }
+    }
+
+    #[test]
+    fn the_version_put_back_starts_proven_and_says_so() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        // The installer replaced 1.1.0 with 1.0.0 and started it.
+        assert_eq!(s.on_start("1.0.0", PER_USER, never_asked, T0 + 9), Guard::RolledBack { from: "1.1.0".into() });
+        assert!(!s.rollback_handed_over);
+        assert_eq!(s.on_start("1.0.0", PER_USER, never_asked, T0 + 10), Guard::Proven);
+        s.mark_started("1.0.0");
+        assert_eq!(s.last_known_good, "1.0.0");
+        assert_eq!(s.refused, "1.1.0", "reaching the UI does not forgive the build that crash-looped");
+        assert_eq!(s.report.as_ref().map(|r| r.kind), Some(RecoveryKind::RolledBack), "still owed to the hub");
+    }
+
+    #[test]
+    fn a_refused_version_is_never_offered_again_until_a_newer_one_appears() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        s.mark_started("1.0.0");
+        assert!(s.refuses("1.1.0"));
+        assert!(s.refuses("v1.1.0"));
+        assert!(!s.refuses("1.1.1"), "a newer version is a different build");
+        assert!(!s.refuses("1.0.5"), "so is an older one, which is still an upgrade over 1.0.0");
+        assert!(!s.refuses(""));
+
+        // Its install ends the refusal.
+        s.begin_attempt("1.0.0", "1.1.1");
+        assert!(s.refused.is_empty());
+        assert!(!s.refuses("1.1.0"));
+    }
+
+    #[test]
+    fn an_older_install_does_not_end_the_refusal() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        s.mark_started("1.0.0");
+        s.begin_attempt("1.0.0", "1.0.5");
+        assert_eq!(s.refused, "1.1.0");
+        s.mark_started("1.0.5");
+        assert!(s.refuses("1.1.0"), "1.0.5 running proves nothing about 1.1.0");
+        // Put back by hand and working: the refusal has nothing left to protect.
+        s.mark_started("1.1.0");
+        assert!(s.refused.is_empty());
+    }
+
+    #[test]
+    fn a_missing_kept_installer_reports_the_crash_loop_instead() {
+        let mut s = trying_1_1_0();
+        s.on_start("1.1.0", PER_USER, never_asked, T0);
+        s.on_start("1.1.0", PER_USER, never_asked, T0);
+        let g = s.on_start("1.1.0", PER_USER, |_| Err(KeptError::Missing), T0 + 5);
+        assert_eq!(g, Guard::ReportOnly { reason: recovery_reason::NO_ROLLBACK_KEPT, starts: 3 });
+        assert!(!s.rollback_handed_over);
+        assert!(s.refused.is_empty(), "nothing was rolled back from");
+        let r = s.report.clone().unwrap();
+        assert_eq!((r.kind, r.version.as_str(), r.fallback.as_str()), (RecoveryKind::CrashLoop, "1.1.0", "1.0.0"));
+        assert_eq!((r.failed_starts, r.reason.as_str(), r.at), (3, "no_rollback_kept", T0 + 5));
+    }
+
+    #[test]
+    fn a_kept_installer_that_fails_its_checks_is_never_run() {
+        let mut s = trying_1_1_0();
+        s.on_start("1.1.0", PER_USER, never_asked, T0);
+        s.on_start("1.1.0", PER_USER, never_asked, T0);
+        let g = s.on_start("1.1.0", PER_USER, |_| Err(KeptError::Invalid("minisign_invalid".into())), T0);
+        assert_eq!(g, Guard::ReportOnly { reason: recovery_reason::KEPT_INSTALLER_INVALID, starts: 3 });
+        assert!(!s.rollback_handed_over);
+    }
+
+    #[test]
+    fn a_per_machine_install_only_reports_its_crash_loop() {
+        // ⚠ Never elevate: the MSI never installs anything itself, so not a rollback either. And its
+        // kept installer is never even looked at.
+        let mut s = trying_1_1_0();
+        s.on_start("1.1.0", MANAGED, never_asked, T0);
+        s.on_start("1.1.0", MANAGED, never_asked, T0);
+        let g = s.on_start("1.1.0", MANAGED, never_asked, T0);
+        assert_eq!(g, Guard::ReportOnly { reason: recovery_reason::MANAGED, starts: 3 });
+        assert_eq!(s.report.as_ref().map(|r| r.reason.as_str()), Some("managed"));
+    }
+
+    #[test]
+    fn a_platform_with_nothing_to_rerun_only_reports() {
+        let mut s = trying_1_1_0();
+        let mac = StartEnv { may_self_install: true, can_roll_back: false };
+        s.on_start("1.1.0", mac, never_asked, T0);
+        s.on_start("1.1.0", mac, never_asked, T0);
+        assert_eq!(
+            s.on_start("1.1.0", mac, never_asked, T0),
+            Guard::ReportOnly { reason: recovery_reason::UNSUPPORTED_PLATFORM, starts: 3 }
+        );
+    }
+
+    #[test]
+    fn a_version_installed_by_someone_else_is_on_trial_too() {
+        // IT pushed 1.1.0's MSI over 1.0.0: this shell never handed it to an installer, so
+        // `attempting` was never set, and without this its crash loop would never be seen.
+        let mut s = UpdateState::default();
+        s.mark_started("1.0.0");
+        assert_eq!(s.on_start("1.1.0", MANAGED, never_asked, T0), Guard::Trial(1));
+        assert_eq!(s.attempting, "1.1.0");
+        assert_eq!(s.last_known_good, "1.0.0");
+        s.on_start("1.1.0", MANAGED, never_asked, T0);
+        assert_eq!(
+            s.on_start("1.1.0", MANAGED, never_asked, T0),
+            Guard::ReportOnly { reason: recovery_reason::MANAGED, starts: 3 }
+        );
+        // An older version put on by hand is no trial: it is what this machine goes back to.
+        let mut s = UpdateState::default();
+        s.mark_started("1.1.0");
+        assert_eq!(s.on_start("1.0.0", PER_USER, never_asked, T0), Guard::Proven);
     }
 
     #[test]
     fn nothing_to_roll_back_to_is_not_a_rollback_to_nothing() {
+        // A first install has no last good version: none of its starts is a trial.
         let mut s = UpdateState::default();
         for _ in 0..10 {
-            assert_eq!(s.mark_failed_start(), None, "must not revert to an empty version");
+            assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0), Guard::Proven);
         }
+        assert!(s.report.is_none());
+    }
+
+    #[test]
+    fn the_crash_loop_is_dealt_with_once() {
+        let mut s = trying_1_1_0();
+        for _ in 0..2 {
+            s.on_start("1.1.0", MANAGED, never_asked, T0);
+        }
+        assert!(matches!(s.on_start("1.1.0", MANAGED, never_asked, T0), Guard::ReportOnly { .. }));
+        let sent = s.report.clone().unwrap();
+        // It goes on failing: counted, never reported twice.
+        assert_eq!(s.on_start("1.1.0", MANAGED, never_asked, T0 + 60), Guard::Trial(4));
+        assert_eq!(s.report.as_ref(), Some(&sent), "the pending report is not replaced");
+        s.report_delivered(&sent);
+        assert!(s.report.is_none());
+        assert_eq!(s.on_start("1.1.0", MANAGED, never_asked, T0 + 120), Guard::Trial(5));
+        assert!(s.report.is_none(), "acknowledged once is reported once");
+    }
+
+    #[test]
+    fn a_rollback_that_did_not_take_is_reported_and_not_tried_again() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        // The kept installer ran, yet 1.1.0 is what started again.
+        let g = s.on_start("1.1.0", PER_USER, never_asked, T0 + 30);
+        assert_eq!(g, Guard::ReportOnly { reason: recovery_reason::ROLLBACK_FAILED, starts: 4 });
+        let r = s.report.clone().unwrap();
+        assert_eq!((r.kind, r.reason.as_str()), (RecoveryKind::CrashLoop, "rollback_failed"));
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0 + 60), Guard::Trial(5));
+
+        // An installer that could not even be started is the same story.
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        s.rollback_not_started("1.1.0", T0 + 1);
+        assert!(!s.rollback_handed_over);
+        assert_eq!(s.report.as_ref().map(|r| r.reason.as_str()), Some("rollback_failed"));
+        assert_eq!(s.on_start("1.1.0", PER_USER, never_asked, T0 + 2), Guard::Trial(4));
+    }
+
+    #[test]
+    fn only_a_crash_loop_of_the_running_build_is_sent_before_it_starts() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", MANAGED, never_asked, T0);
+        }
+        assert_eq!(s.report_due_at_start("1.1.0").map(|r| r.kind), Some(RecoveryKind::CrashLoop));
+        assert!(s.report_due_at_start("1.0.0").is_none());
+        // Once it reaches the UI, presence carries it: no start waits on the hub for it again.
+        s.mark_started("1.1.0");
+        assert!(s.report.is_some(), "still owed");
+        assert!(s.report_due_at_start("1.1.0").is_none());
+
+        // A rollback is reported by the version put back, once its presence socket is up.
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", PER_USER, kept_ok, T0);
+        }
+        assert!(s.report_due_at_start("1.1.0").is_none());
+        assert!(s.report_due_at_start("1.0.0").is_none());
+    }
+
+    #[test]
+    fn an_acknowledgement_forgets_only_the_report_it_was_for() {
+        let mut s = trying_1_1_0();
+        for _ in 0..3 {
+            s.on_start("1.1.0", MANAGED, never_asked, T0);
+        }
+        let older = s.report.clone().unwrap();
+        let newer = RecoveryReport { at: T0 + 1, ..older.clone() };
+        s.report = Some(newer.clone());
+        s.report_delivered(&older);
+        assert_eq!(s.report, Some(newer));
+    }
+
+    #[test]
+    fn a_build_still_on_trial_never_becomes_the_version_to_go_back_to() {
+        // Its UI never came up, but its update loop runs and finds 1.2.0.
+        let mut s = trying_1_1_0();
+        s.on_start("1.1.0", PER_USER, never_asked, T0);
+        s.begin_attempt("1.1.0", "1.2.0");
+        assert_eq!(s.last_known_good, "1.0.0");
+        assert_eq!(s.attempting, "1.2.0");
+    }
+
+    #[test]
+    fn a_state_file_from_before_999_still_loads() {
+        // What 0.1.15 writes just before handing 0.1.16 to its installer.
+        let old = r#"{"lastKnownGood":"0.1.15","attempting":"0.1.16","consecutiveFailedStarts":0,"rollbackReported":false}"#;
+        let s: UpdateState = serde_json::from_str(old).unwrap();
+        assert_eq!((s.last_known_good.as_str(), s.attempting.as_str()), ("0.1.15", "0.1.16"));
+        assert!(s.refused.is_empty() && !s.rollback_handed_over && s.report.is_none());
+        // ⚠ And a file 0.1.15 reads back after a rollback still has the fields it knows.
+        let mut s = s;
+        s.refused = "0.1.16".into();
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"lastKnownGood\":\"0.1.15\"") && text.contains("\"refused\":\"0.1.16\""));
+    }
+
+    #[test]
+    fn the_state_file_is_written_whole_and_only_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("lgr-999-state-{}-{}", std::process::id(), now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = state_path(&dir);
+
+        assert_eq!(read_state(&path), UpdateState::default(), "no file is a fresh state");
+        change_state_at(&path, |s| s.begin_attempt("1.0.0", "1.1.0"));
+        assert_eq!(read_state(&path).attempting, "1.1.0");
+        assert!(!path.with_extension("json.tmp").exists(), "no temporary file is left behind");
+
+        // Nothing changed, nothing written.
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        change_state_at(&path, |_| ());
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+
+        // ⚠ A torn or foreign file is a fresh state, never a reason not to start.
+        std::fs::write(&path, "{\"lastKnownGood\":").unwrap();
+        assert_eq!(read_state(&path), UpdateState::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_version_is_a_final_answer() {
+        assert!(is_final_error(REFUSED_AFTER_CRASH_LOOP));
+        assert!(!req(Origin::Button).failed(T0, REFUSED_AFTER_CRASH_LOOP));
     }
 
     #[test]
