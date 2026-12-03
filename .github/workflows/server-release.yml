@@ -1202,6 +1202,15 @@ jobs:
           files: release/*
           fail_on_unmatched_files: true
 
+      # Publishing offers it to no master: that is a separate, human step in lgr-deploy (FR-20.20).
+      - name: What offers it to the masters
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### server-v${VERSION} is published, as a prerelease, and offered to no master yet
+          Masters are offered it once it is promoted: run the *Promote a server release* workflow in
+          lgr-deploy with version \`${VERSION}\` (a dry run first), or \`scripts/promote-server-release.sh ${VERSION}\` there.
+          EOF
+
   # FR-20.12: the published release's image on GHCR, `ghcr.io/gjovanov/lgr-server:<version>`: the bytes
   # the release carries as its .tar.zst (checked against its .sha256), with build provenance. Never a
   # `latest` while server releases are previews. ⚠ The first push creates the package PRIVATE: make

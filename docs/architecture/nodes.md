@@ -330,6 +330,16 @@ window, rollback from disk. Global's side (plan step P1-8a):
   (`SERVER_RELEASE_VERSION`; prereleases count, since the promotion is the gate) and, per target, its
   bundle with the `.sig`, the `.asc` and the sha256 inline. A target missing any of them is left out,
   and with none the answer is 204 (`node/server-release.service.ts`).
+  - **Promoting is a commit to lgr-deploy**, never an edit on the cluster (2026-12-03, first used for
+    0.1.14). Its *Promote a server release* workflow, or `scripts/promote-server-release.sh` there by
+    hand, reads the release the way this service does, then downloads each bundle and checks its
+    sha256, its minisign signature against the updater key of this release AND of the oldest master
+    the hub serves (`NODE_MIN_MASTER_VERSION`), and its GPG signature. Only then does it move
+    `SERVER_RELEASE_VERSION` together with the pod annotation that restarts the API onto it.
+  - A version below `NODE_MIN_MASTER_VERSION` is refused. Going back to an older one takes
+    `--allow-lower`: a master already past it keeps what it runs (it never installs an older
+    version), and the rest are offered the older one. The runbook is lgr-deploy's
+    `docs/PROMOTE-SERVER-RELEASE.md`.
 - **The bytes:** `GET /api/node/v1/server-release/<version>/<bundle>` streams that version's bundles
   and nothing else of any release.
 - ⚠ Not a trust boundary either: the master checks every byte against keys built into its own
