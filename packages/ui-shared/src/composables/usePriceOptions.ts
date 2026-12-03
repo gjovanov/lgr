@@ -6,8 +6,12 @@ export interface PriceOption {
   key: string
   name: string
   price: number
-  /** `customer`: FR-27.11.C.6, the customer's own price at a level the role does not see. */
-  type: 'base' | 'tag' | 'contact' | 'category' | 'tier' | 'customer'
+  /**
+   * `customer`: FR-27.11.C.6, the customer's own price at a level the role does not see. `cost`: a cost figure a
+   * screen offers of its own (a stock movement's average cost or purchase price), named already in the UI's language;
+   * the server never sends one.
+   */
+  type: 'base' | 'tag' | 'contact' | 'category' | 'tier' | 'customer' | 'cost'
 }
 
 export interface PriceOptionsResult {

@@ -9,13 +9,13 @@
         tabindex="-1"
         :density="density"
         :color="productId ? 'primary' : undefined"
-        :title="pinned && pinnedTitle ? pinnedTitle : $t('invoicing.selectPrice')"
-        :aria-label="$t('invoicing.selectPrice')"
+        :title="pinned && pinnedTitle ? pinnedTitle : (label || $t('invoicing.selectPrice'))"
+        :aria-label="label || $t('invoicing.selectPrice')"
         :data-pinned="pinned ? 'true' : undefined"
       />
     </template>
     <v-list density="compact" min-width="240" max-height="360">
-      <v-list-subheader>{{ $t('invoicing.selectPrice') }}</v-list-subheader>
+      <v-list-subheader>{{ label || $t('invoicing.selectPrice') }}</v-list-subheader>
       <v-list-item v-if="loading" disabled>
         <v-list-item-title class="text-medium-emphasis">{{ $t('common.loading') }}</v-list-item-title>
       </v-list-item>
@@ -35,9 +35,10 @@
           <v-divider />
         </template>
         <v-list-item
-          v-for="opt in options"
+          v-for="opt in listed"
           :key="opt.key"
-          :active="opt.key === resolvedKey"
+          :active="opt.key === activeKey"
+          :data-price-key="opt.key"
           @click="pick(opt)"
         >
           <template #prepend>
@@ -48,7 +49,7 @@
             <span class="text-body-2 font-weight-medium ml-4">{{ fmt(opt.price) }}</span>
           </template>
         </v-list-item>
-        <v-list-item v-if="!options.length" disabled>
+        <v-list-item v-if="!listed.length" disabled>
           <v-list-item-title class="text-medium-emphasis">{{ $t('invoicing.noPrices') }}</v-list-item-title>
         </v-list-item>
       </template>
@@ -74,6 +75,18 @@ const props = withDefaults(defineProps<{
   pinnedTitle?: string
   /** With `pinned`: the menu's first entry, which gives the choice back (`release`). */
   releaseLabel?: string
+  /** What the button and its menu are called instead of "Select price": a stock movement's „Цена на изписване". */
+  label?: string
+  /**
+   * Prices of the caller's own, listed before the article's: a stock movement's cost figures (the average cost where
+   * the goods leave from, the purchase price), which `/pricing/options` does not offer. Read each time the menu opens.
+   */
+  extraOptions?: () => Promise<PriceOption[]>
+  /**
+   * Mark the option at this price instead of the customer's resolved one: a stock movement has no customer, and what
+   * it shows is the price its line already carries. The first option at that price is marked.
+   */
+  activePrice?: number
 }>(), { currency: 'EUR', quantity: 1 })
 
 const emit = defineEmits<{
@@ -83,22 +96,40 @@ const emit = defineEmits<{
 }>()
 
 const options = ref<PriceOption[]>([])
+const extras = ref<PriceOption[]>([])
 const resolvedKey = ref('')
 const loading = ref(false)
 
 /** The price the customer resolves to now: the option the list marks. */
 const resolvedPrice = computed(() => options.value.find((o) => o.key === resolvedKey.value)?.price)
 
+/** What the menu lists: the caller's own prices first, then the article's. */
+const listed = computed(() => [...extras.value, ...options.value])
+
+/** The option the menu marks: the one at `activePrice` when the caller names one, else the customer's resolved one. */
+const activeKey = computed(() => {
+  if (props.activePrice === undefined || props.activePrice === null) return resolvedKey.value
+  const at = Number(props.activePrice)
+  return listed.value.find((o) => Math.abs(o.price - at) < 1e-9)?.key ?? ''
+})
+
 async function onOpen(open: boolean) {
   if (!open || !props.productId) return
   loading.value = true
   try {
     // all=true: every named price incl. the display-only Цена tier slots.
-    const res = await fetchPriceOptions(props.orgUrl, props.productId, props.contactId, props.quantity, true)
+    const [res, own] = await Promise.all([
+      fetchPriceOptions(props.orgUrl, props.productId, props.contactId, props.quantity, true),
+      props.extraOptions
+        ? props.extraOptions().catch(() => /* the screen's own figures are extras: the article's prices still list */ [] as PriceOption[])
+        : Promise.resolve([] as PriceOption[]),
+    ])
     options.value = res.options
     resolvedKey.value = res.resolvedKey
+    extras.value = own
   } catch {
     options.value = []
+    extras.value = []
   } finally {
     loading.value = false
   }
@@ -117,9 +148,9 @@ function fmt(price: number) {
 }
 
 function typeIcon(type?: string) {
-  return { base: 'mdi-tag-outline', tag: 'mdi-label', contact: 'mdi-account', category: 'mdi-shape', tier: 'mdi-stairs' }[type || ''] || 'mdi-currency-usd'
+  return { base: 'mdi-tag-outline', tag: 'mdi-label', contact: 'mdi-account', category: 'mdi-shape', tier: 'mdi-stairs', cost: 'mdi-warehouse' }[type || ''] || 'mdi-currency-usd'
 }
 function typeColor(type?: string) {
-  return { base: 'grey', tag: 'blue', contact: 'green', category: 'orange', tier: 'purple' }[type || ''] || 'grey'
+  return { base: 'grey', tag: 'blue', contact: 'green', category: 'orange', tier: 'purple', cost: 'teal' }[type || ''] || 'grey'
 }
 </script>

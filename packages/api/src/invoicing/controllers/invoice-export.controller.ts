@@ -850,7 +850,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         }
         const data = await buildCompanionData(orgId, invoice, kind, locale, number)
         const companionFilename = `${(invoice as any).invoiceNumber}-${kind}.${format}`
-
+        set.headers['x-document-number'] = encodeURIComponent(number) // the number every reprint keeps: the page names the file by it
         if (format === 'xlsx') {
           const buffer = await generateCompanionDocXLSX(data)
           set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

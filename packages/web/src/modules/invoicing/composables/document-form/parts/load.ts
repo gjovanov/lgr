@@ -19,7 +19,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    noteLoaded,
+    companionNumbers, noteLoaded,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -155,6 +155,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         // The print note is stored with the document, so it comes back on every later print.
         printNote.value = inv.printNote || ''
         companionNote.value = inv.companionNote || ''
+        companionNumbers.value = { certificate: inv.certificateNumber || '', ppprotocol: inv.ppProtocolNumber || '' }
         form.terms = inv.terms || ''
         form.footer = inv.footer || ''
         form.reason = inv.reason || ''

@@ -576,13 +576,14 @@ const userFullName = computed(() => doc.appStore.fullName || '')
 
 /**
  * Companion documents offered in the Print dialog. Outgoing documents only — on an incoming
- * supplier bill we are the recipient, so there is nothing for us to declare or hand over.
+ * supplier bill we are the recipient, so there is nothing for us to declare or hand over. Each
+ * with the number it was given at its first print, which every reprint keeps.
  */
 const companionDocs = computed(() =>
   props.config.direction === 'outgoing'
     ? [
-        { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity' },
-        { key: 'ppprotocol', i18n: 'export.ppProtocol', label: 'Acceptance & Handover Protocol' },
+        { key: 'certificate', i18n: 'export.certificate', label: 'Declaration of Conformity', number: doc.companionNumbers.value.certificate },
+        { key: 'ppprotocol', i18n: 'export.ppProtocol', label: 'Acceptance & Handover Protocol', number: doc.companionNumbers.value.ppprotocol },
       ]
     : undefined,
 )

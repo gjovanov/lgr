@@ -46,6 +46,29 @@ export async function decodeBlobError(e: any): Promise<never> {
   throw e
 }
 
+/** What a single print answers besides its file. */
+export interface ExportOneResult {
+  /**
+   * A companion document's own number (`CERT-2026-00005`), given at its first print and kept by every reprint: the
+   * server says it in `x-document-number`. Undefined for the document itself.
+   */
+  documentNumber?: string
+}
+
+/**
+ * The number a companion print answered with, or undefined: `x-document-number`, URI-encoded by the server. The page
+ * and the API are one origin, so the header is readable without an expose list (as `x-truncated` is).
+ */
+export function documentNumberOf(headers: Record<string, unknown> | undefined): string | undefined {
+  const raw = headers?.['x-document-number']
+  if (typeof raw !== 'string' || !raw) return undefined
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 export interface ExportListOpts {
   columns?: string[]
   sortBy?: string
@@ -100,7 +123,7 @@ export function useInvoicingExport(orgUrl: () => string) {
     note?: string,
     /** What else the rendered document asks for, as query parameters: a stock receipt's `priceLevel`. */
     extra?: Record<string, string>,
-  ): Promise<void> {
+  ): Promise<ExportOneResult> {
     loading.value = true
     try {
       const params = new URLSearchParams({ format, mode })
@@ -109,14 +132,17 @@ export function useInvoicingExport(orgUrl: () => string) {
       if (doc) params.set('doc', doc)
       if (note?.trim()) params.set('note', note.trim())
       for (const [name, value] of Object.entries(extra ?? {})) params.set(name, value)
-      const { data } = await httpClient.get(
+      const { data, headers } = await httpClient.get(
         `${orgUrl()}/invoicing/export/${invoiceId}?${params.toString()}`,
         { responseType: 'blob' },
       )
       const blob = data instanceof Blob ? data : new Blob([data], { type: MIME[format] })
-      triggerBlobDownload(blob, `${invoiceNumber}.${format}`)
+      // A companion document is named by its own number, which every reprint keeps: the same file each time.
+      const documentNumber = doc === 'certificate' || doc === 'ppprotocol' ? documentNumberOf(headers) : undefined
+      triggerBlobDownload(blob, `${documentNumber || invoiceNumber}.${format}`)
+      return { documentNumber }
     } catch (e: any) {
-      await decodeBlobError(e)
+      return await decodeBlobError(e)
     } finally {
       loading.value = false
     }

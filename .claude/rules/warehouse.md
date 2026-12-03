@@ -236,9 +236,9 @@ Why each one exists, and what was built around it: [`docs/history/warehouse.md`]
   moves no average; with no level, its purchase price; with neither, zero as before). A role that does
   not see costs posts `unitCost: 0`, and averaged in at zero every delivery from the other site
   pulled the average down. The line keeps the `unitCost` it said; `resolvedUnitCost` is what was
-  booked. ⚠ Only for an external From: a transfer between two of our own warehouses still books the
-  destination at the line's `unitCost` under WAC, zero included (older than this feature, not changed
-  here).
+  booked. ⚠ Only for an external From. A transfer between two of our own warehouses arrives at what
+  the goods cost where they left, whatever the line says (#778: the source level's average, the layers
+  consumed, or the standard cost); a source with no level falls back to the line.
 
 - ⚠ **A sale or a bill never names one.** `invoicing.service#stockBooking` refuses a document whose
   product line names an external warehouse (`stock_line_external_warehouse`): `/send` answers 400
@@ -275,6 +275,26 @@ Why each one exists, and what was built around it: [`docs/history/warehouse.md`]
   (`invoicing-inventory`). ⚠ The spec names its warehouses to sort LAST and scrolls the picker: a
   warehouse is never removed, and a select renders only the rows in view, so leftovers sorting first
   would push the seed's warehouses out of the other specs' pickers.
+
+## „Цена на изписване": a dispatch's or a transfer's line price, picked (2026-12-03)
+
+- On a **dispatch** and a **transfer** the movement form's Unit Cost cell is
+  `web/src/modules/inventory/components/MovementCostField.vue`: the tag icon of an invoice line
+  (`ui-shared/PriceSelectButton.vue`, here with `label`, `extraOptions` and `activePrice`) before the
+  DecimalField. Its menu lists the article's **average cost in the warehouse the goods leave** and its
+  **purchase price** (read by the page when the menu opens, type `cost`), then `/pricing/options?all=true`:
+  the selling price and every named price, filterless „Цена N" slots included. The option at the
+  line's current price is the marked one. A receipt and an adjustment keep the plain field.
+- ⚠ **It prices the movement, never the stock.** A dispatch leaves at the level's cost and moves no
+  average; an own-warehouse transfer arrives at the source's cost (#778). The picked figure is the line's
+  `unitCost`: the document's price (the warehouse-operations report's Цена/Стойност), with
+  `resolvedUnitCost` what was booked. It does reach valuation where the line always did: a transfer
+  from an external warehouse that names a cost, or a source with no level.
+- Access: the menu reads `/pricing/options` (`pricing.read`), which `movements.create` now implies;
+  the cell itself shows only to a role that sees costs (`seesCosts`).
+- Tests: `integration/movement-discharge-price.flow.test.ts`, `unit/access-fields.test.ts`,
+  `e2e/tests/movement-discharge-price.spec.ts` (`invoicing-inventory`). `unit/fields-and-dialogs`
+  follows the Unit Cost into `MovementCostField` for its DecimalField rule.
 
 ## DIN/ISO Fastener Catalog + Product Tagging (2026-08-03)
 

@@ -60,6 +60,20 @@
                 hide-details
                 @update:model-value="toggleCompanion(cd.key, $event)"
               />
+              <!-- Its number, given at its first print: a reprint is the same document under the same number. A caller
+                   that knows no numbers passes none, and nothing is said. -->
+              <div
+                v-if="cd.number !== undefined"
+                class="text-caption companion-number"
+                :class="cd.number ? 'text-primary' : 'text-medium-emphasis'"
+                :data-testid="`companion-number-${cd.key}`"
+              >
+                <template v-if="cd.number">
+                  <span class="font-weight-medium">{{ cd.number }}</span>
+                  · {{ $t ? $t('export.companionReprint') : 'a reprint keeps this number' }}
+                </template>
+                <template v-else>{{ $t ? $t('export.companionNotIssued') : 'No number yet: the first print issues one' }}</template>
+              </div>
             </v-col>
           </v-row>
         </template>
@@ -144,6 +158,11 @@ export interface CompanionDocOption {
   key: string
   i18n: string
   label: string
+  /**
+   * The number the document already carries for it (`CERT-2026-00005`), shown under its box; empty when it was never
+   * printed. Left out, nothing is shown.
+   */
+  number?: string
 }
 
 const props = defineProps<{
@@ -298,5 +317,11 @@ function onConfirm() {
 .export-columns-toggle:focus-visible {
   outline: 2px solid rgb(var(--v-theme-primary));
   outline-offset: 2px;
+}
+/* Under its checkbox's label: indented past the box. */
+.companion-number {
+  margin-left: 40px;
+  margin-top: -4px;
+  line-height: 1.25;
 }
 </style>

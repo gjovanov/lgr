@@ -93,6 +93,9 @@ export interface InvoiceDocument {
   reason?: string
   printNote?: string
   companionNote?: string
+  /** The companion documents' numbers (CERT-…, PPP-…), given by their first print and kept by every reprint. */
+  certificateNumber?: string
+  ppProtocolNumber?: string
   preparedBy?: string
   placeOfTransaction?: string
   tags?: string[]

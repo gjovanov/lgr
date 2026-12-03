@@ -97,6 +97,12 @@ describe('the editor and the projection', () => {
     expect(withImplied(['movements.create'] as CapabilityId[])).toContain('products.costs')
   })
 
+  it('a role that writes movements reads the prices its discharge-price picker lists (`/pricing/options`)', () => {
+    expect(withImplied(['movements.create'] as CapabilityId[])).toContain('pricing.read')
+    // A transfer-only role had it already.
+    expect(withImplied(['movements.create:transfer'] as CapabilityId[])).toContain('pricing.read')
+  })
+
   it('the cost slot is „Доставна цена" by its stored name', () => {
     expect(COST_TIER_NAMES).toEqual(['Доставна цена'])
   })
