@@ -3,7 +3,7 @@
 Full-repo review of `lgr` @ `master`. Covers the auth layer, tenant guard, document store,
 config/secret handling, OAuth, container build and dependencies.
 
-**S-01**–**S-12**, **S-14**, **S-15** and **S-17**–**S-41** are fixed. The rest are open, ordered by
+**S-01**–**S-12**, **S-14**, **S-15** and **S-17**–**S-42** are fixed. The rest are open, ordered by
 severity below.
 
 ⚠ **S-17 and S-18 were not in the original review.** S-17 was found while fixing S-04, in the same
@@ -32,7 +32,8 @@ contact ledger: the reports that read a ledger. S-39 followed from the same work
 total. S-40 was found that evening, while adding the offer: the right a conversion asks for. S-41 came
 out of the field test of the ledger work: the test's own deactivated member still read with the session
 it held. It was filed as a private advisory, fixed and deployed the same minute, and published the same
-day.
+day. S-42 came out of checking the test copies' nightly sync against the books work: the audit lines a
+copy took.
 
 | # | Severity | Finding | Status |
 |---|----------|---------|--------|
@@ -77,6 +78,7 @@ day.
 | S-39 | Low | A stock movement's total, which is its lines' costs summed, was sent to a role without the cost figures, by id and on every row of the list | **Fixed 2026-11-12** (#708) |
 | S-40 | Low | Converting a proforma made a draft sales invoice without asking for the right to make sales documents | **Fixed 2026-11-12** (#712) |
 | **S-41** | **High** | **A member an administrator switched off kept the session they held for up to a day, and one switched off through the Users form could bring themselves back with a password reset** ([GHSA-24p6-3j68-4v2c](https://github.com/gjovanov/lgr/security/advisories/GHSA-24p6-3j68-4v2c)) | **Fixed 2026-11-12** |
+| S-42 | Low | A test copy of an organization that keeps its books took the books' and payroll's lines of the audit trail, which the copy's administrators could read | **Fixed 2026-11-29** (#989) |
 
 ---
 
@@ -2220,3 +2222,63 @@ in.
   a restore, an import) kept its session until the token expired, and a membership no person is linked to had no
   person whose sessions could be ended. The session check now reads the membership too. Neither case was live:
   every membership on production is linked to a person that is there.
+
+## S-42 — A books organization's test copy held the books' and payroll's audit trail (Low, **fixed 2026-11-29**)
+
+> Found on 2026-11-28 while checking the test copies' nightly sync against the books work (FR-25). Fixed in
+> #989 and written up here once the fix, and the clean-up of the copies, were on production.
+
+**Where:** the sync that keeps a test copy of a real organization (`packages/services/src/biz/org-clone/`,
+run each night by `scripts/org-clone.ts`), for an organization that keeps its books in LGR.
+
+**What was wrong:** a test copy never takes the books or the payroll (`BOOKS_NEVER_CLONED`), but it took
+the organization's whole audit trail, and the trail's `accounting` and `payroll` lines are the books too.
+They record the books imports, the shadow ledger's runs, the fiscal years, the posting rules, product
+groups and contact links set up by script, the payroll imports, and each time someone opened a payroll
+run's declaration. A copy's administrators read its whole trail, so they read those lines as well.
+
+- **Who:** an administrator of a test copy (a role with `audit-log.view`). Anyone else reads a record's
+  own history only, and the books' records were never in a copy.
+- **Impact:** read-only. The lines carried counts (accounts, entries, lines, people imported), dates and
+  periods, the fiscal years, the names of the imports and scripts, the payroll months, and for each
+  declaration opened, who opened it, when, and the reason given, its content `[REDACTED]`. No amount, no
+  person's name and no personal field was among them. Nothing stored was touched.
+- **Why Low:** counts and dates, readable only by a copy's administrators. ⚠ It would not have stayed
+  counts: a journal entry corrected by hand records the amounts it changed, and a group's cost override
+  records the unit cost and the reason typed. Neither had happened yet.
+- **Exposure:** a read-only count on production. The lines were in the copies from their first sync, on
+  the night of 2026-11-09 (for one organization from its first books line, on 2026-11-13), until the
+  clean-up on 2026-11-29. In that time 12 accounts could read a copy's whole trail:
+  - 4 held the same right in the real organization throughout;
+  - 2 held it until their membership of the real organization was switched off, while the copy's stayed
+    on: a sync never changes access in a copy;
+  - 4 never belonged to the real organization;
+  - 2 were a field test's own accounts, for 12 minutes.
+
+  Of the 8 that could read more in a copy than in the real organization, one person signed in to a copy
+  4 times while the lines were there, with two accounts, and the field test's accounts signed in for the
+  test. No sign-in of the other 4 is on record for that time; one copy's own record starts at its last
+  reset, on 2026-11-16. Reading the trail is not itself logged, so whether anyone opened those lines is
+  not known. The operator's temporary service accounts are left out of the count: they act for the
+  operator, who reads the real trail anyway.
+
+### Fix
+
+- A copy of an organization that keeps its books leaves out every audit line of the `accounting` and
+  `payroll` modules, whatever its entity (`org-clone/policy.ts#BOOKS_AUDIT_MODULES`). The rule goes by
+  module, so a line those modules start writing later stays out by default. The rest of the trail is
+  copied, and an organization that does not keep books is copied as before.
+- One list (`booksParts`) drives the sync's filter, its "not copied, by design" line, the comparison, the
+  leak scan and the clean-up.
+- `scripts/org-clone.ts purge-books` takes out of a copy what an earlier sync copied of the books, since a
+  sync never deletes. It deletes only copies, each found under the id its copy carries, never the test
+  organization's own lines, and only on the count its dry run printed (`--expect`): on any other count it
+  deletes nothing. The real organization keeps every line.
+- Tests: `integration/org-clone.flow.test.ts`, 5 more: the copy leaves the lines out and copies the rest
+  of the trail; an organization without books keeps its whole trail; the clean-up's guards and what it
+  keeps; the command line; the policy functions. Breaking the fix fails them: with the copy taking every
+  line, 3 fail; with the scan and the clean-up blind to the lines, 4 fail.
+- Deployed as `v20261129-ef1f8ec287da`. The clean-up ran on production the same evening: a dry run, then
+  one execute per copy on its count, removing 401 and 99 lines. The leak scan then found nothing, and both
+  copies held no such line. Every sync since, nightly and after each day's import, has left them out (last
+  read 2026-12-03).
