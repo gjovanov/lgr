@@ -1,6 +1,6 @@
 import { describe, it, expect, spyOn, beforeEach, afterEach } from 'bun:test'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { startReplSet } from '../two-node/harness'
+import { againWhenPortTaken, startReplSet } from '../two-node/harness'
 import { captureRejection } from '../helpers/capture-rejection'
 
 /**
@@ -48,6 +48,36 @@ describe('a replica set whose mongod found its port taken', () => {
     const only = replSet('only')
     let calls = 0
     expect(await startReplSet(async () => { calls++; return only })).toBe(only)
+    expect(calls).toBe(1)
+  })
+})
+
+/**
+ * A node's port is chosen the same way, and bound only once the node has booted, seconds later:
+ * the build job runs the two-node files side by side, each choosing ports while the others boot.
+ * The text is what `startNode` throws when the node exited before it answered, with Bun's own words.
+ */
+describe('a node that found its port taken', () => {
+  let warn: ReturnType<typeof spyOn>
+  beforeEach(() => { warn = spyOn(console, 'warn').mockImplementation(() => {}) })
+  afterEach(() => { warn.mockRestore() })
+  const exited = () => new Error('global exited (1) before it answered:\nerror: Failed to start server. Is port 41234 in use?\n code: "EADDRINUSE"')
+
+  it('is started again on another port', async () => {
+    let calls = 0
+    const got = await againWhenPortTaken(async () => { if (++calls === 1) throw exited(); return 'node' }, 'the global found its port taken: starting it again on another')
+    expect(got).toBe('node')
+    expect(calls).toBe(2)
+    expect(warn.mock.calls.map(c => String(c[0]))).toEqual([
+      '[two-node] the global found its port taken: starting it again on another (try 2 of 3)',
+    ])
+  })
+
+  it('is not started again when it failed for any other reason', async () => {
+    const other = new Error('global did not answer /api/health within 120 s:\nMongoServerSelectionError: connect ECONNREFUSED')
+    let calls = 0
+    const err = await captureRejection(againWhenPortTaken(async () => { calls++; throw other }, 'the global found its port taken'))
+    expect(err).toBe(other)
     expect(calls).toBe(1)
   })
 })

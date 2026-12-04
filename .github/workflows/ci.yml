@@ -504,9 +504,15 @@ jobs:
 
       # FR-20 plan step T-1: a global and a master, each the package just built on its own replica
       # set, with the chaos proxy and the TLS front between them.
+      # Its files side by side, each in a process of its own (`--parallel`): they mostly wait on real
+      # timers (an idle limit of 60 s, a role edit reaching the other pod within the minute, leases
+      # that lapse in 20 s and 120 s), so one after another they took 195 s of this job's 269 (run
+      # 47425911374), side by side about the longest file's time. Each has its own scratch
+      # directory, keys, replica sets and ports (`harness.ts`, which starts again what found its
+      # port taken). A new file here is a new worker: raise the number with it.
       - name: Two nodes
         if: steps.same.outputs.skip != 'true'
-        run: bun test packages/tests/src/two-node --env-file=.env.test --timeout 300000
+        run: bun test packages/tests/src/two-node --parallel=4 --env-file=.env.test --timeout 300000
         env:
           LGR_TWO_NODE: '1'
           LGR_SERVER_PACKAGE: dist/lgr-server

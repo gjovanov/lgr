@@ -64,6 +64,27 @@ export interface TwoNodes {
 const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString('base64')
 const freePort = () => { const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }); const p = s.port; s.stop(true); return p }
 
+/** How a process says the port it was given is taken: mongod (`Port "N" already in use`), and Bun (`Is port N in use?`). */
+const PORT_TAKEN = /already in use|EADDRINUSE|Is port \d+ in use/i
+
+/**
+ * `start` again when what it started found its port taken, up to `tries` times; any other failure
+ * at once. A port here is chosen by binding one and letting it go, and the process binds it later:
+ * mongod a moment later, a node only once it has booted, seconds later. Whatever takes the port in
+ * between fails the file's `beforeAll` with no test of its own at fault. Another try gets another port.
+ */
+export async function againWhenPortTaken<T>(start: () => Promise<T>, what: string, tries = 3): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await start()
+    } catch (err) {
+      const taken = PORT_TAKEN.test(err instanceof Error ? err.message : String(err))
+      if (!taken || attempt >= tries) throw err
+      console.warn(`[two-node] ${what} (try ${attempt + 1} of ${tries})`)
+    }
+  }
+}
+
 /**
  * A replica set of one, started again when mongod found its port taken.
  *
@@ -74,19 +95,11 @@ const freePort = () => { const s = Bun.listen({ hostname: '127.0.0.1', port: 0, 
  * instances does not cover a port it chose itself: its cache keeps the port that was asked for (0),
  * never the one that was found (10.4.3, and upstream on 2026-11-11). Another try gets another port.
  */
-export async function startReplSet(
+export function startReplSet(
   create: () => Promise<MongoMemoryReplSet> = () => MongoMemoryReplSet.create({ replSet: { count: 1 } }),
   tries = 3,
 ): Promise<MongoMemoryReplSet> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await create()
-    } catch (err) {
-      const taken = /already in use/i.test(err instanceof Error ? err.message : String(err))
-      if (!taken || attempt >= tries) throw err
-      console.warn(`[two-node] mongod found its port taken: starting another replica set (try ${attempt + 1} of ${tries})`)
-    }
-  }
+  return againWhenPortTaken(create, 'mongod found its port taken: starting another replica set', tries)
 }
 
 function packageDir(): string | undefined {
@@ -97,6 +110,12 @@ function packageDir(): string | undefined {
 export async function startNode(role: 'global' | 'master', scratch: string, opts: NodeOptions = {}): Promise<Node> {
   const mongo = opts.mongoUri ? null : await startReplSet()
   const mongoUri = opts.mongoUri ?? mongo!.getUri('lgr')
+  // Its port is chosen as mongod's is, and bound only once the node has booted: the build job runs
+  // these files side by side, each choosing ports while the others boot.
+  return againWhenPortTaken(() => spawnNode(role, scratch, opts, mongo, mongoUri), `the ${role} found its port taken: starting it again on another`)
+}
+
+async function spawnNode(role: 'global' | 'master', scratch: string, opts: NodeOptions, mongo: MongoMemoryReplSet | null, mongoUri: string): Promise<Node> {
   const port = freePort()
   const url = `http://127.0.0.1:${port}`
   const uploadDir = join(scratch, `${role}-uploads`)
