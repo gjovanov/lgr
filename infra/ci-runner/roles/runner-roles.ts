@@ -13,11 +13,20 @@
  * three shards, and worse at every threshold tried when a suite that had waited went to mars (a
  * mars suite is long, and it takes the runner a light job needed).
  *
+ * The night's Playwright suite (e2e-nightly.yml, ~40 min on mars) has a role of its own, carried by
+ * ONE mars runner. On either of them, two at once (a session's dispatches come in threes) held both,
+ * and every build and type-check waited behind them: the same weeks replayed with the e2e jobs gave
+ * 6.6 / 66.1 that way, 6.5 / 27.4 with one runner for it, 6.4 / 28.7 with any runner (on jupiter it
+ * holds the suite's runner for half an hour).
+ *
  * So the workflows name a role, never a host (`LGR_SUITE_RUNNER` = ["self-hosted","lgr-suite"],
- * `LGR_LIGHT_RUNNER` = ["self-hosted","lgr-light"]), and this decides who carries each role label:
- * - a role's HOMES carry it (`ROLES`): the suite on jupiter, the light jobs on mars;
+ * `LGR_LIGHT_RUNNER` = ["self-hosted","lgr-light"], `LGR_E2E_RUNNER` = ["self-hosted","lgr-e2e"]),
+ * and this decides who carries each role label:
+ * - a role's HOMES carry it (`ROLES`): the suite on jupiter, the light jobs on the mars pair, the
+ *   e2e on ONE mars runner, the one that has it as long as that one is up;
  * - while no home of a role is up, EVERY runner of the pool carries it, so no job waits for a host
- *   that is gone. The jupiter guest is the first thing its host's OOM killer takes, by design;
+ *   that is gone (the jupiter guest is the first thing its host's OOM killer takes). Except the e2e
+ *   role: its jobs wait for mars rather than hold the suite's runner;
  * - the pool is what `LGR_LINUX_RUNNER` names. `["self-hosted","lgr-mars"]` still takes jupiter out
  *   of service, as it always did: its role moves to the mars runners at the next tick.
  *
@@ -43,12 +52,23 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export interface Runner { id: number; name: string; status: string; busy: boolean; labels: string[] }
-export interface Role { label: string; homes: string[] }
+/**
+ * Where a role belongs. Its HOMES are the pool's runners with one of `homes` (a host label).
+ * - `one`: ONE home carries it, not all of them: the one that has it while it is up, else the first
+ *   up home by name. For a job two of which must not hold a host at once.
+ * - `noneUp`: while no home is up, every runner of the pool carries it (`pool`, the default), or the
+ *   homes keep it, so that its jobs wait for them (`wait`). With no home in the pool at all, the
+ *   pool carries it either way: no home would ever come back for those jobs.
+ */
+export interface Role { label: string; homes: string[]; one?: boolean; noneUp?: 'pool' | 'wait' }
 
-/** Each role's label, and the host labels of the runners it belongs on. A new fast host goes in the suite's `homes`. */
+/** Each role's label, and where it belongs. A new fast host goes in the suite's `homes`. */
 export const ROLES: readonly Role[] = [
   { label: 'lgr-suite', homes: ['lgr-jupiter'] },
   { label: 'lgr-light', homes: ['lgr-mars'] },
+  // One night's suite at a time, never on the suite's runner: one that waits out a mars reboot
+  // costs nobody anything, one on jupiter holds every pull request's suite for half an hour.
+  { label: 'lgr-e2e', homes: ['lgr-mars'], one: true, noneUp: 'wait' },
 ]
 
 /**
@@ -126,10 +146,20 @@ export function planRoles(input: PlanInput, damping: Damping = DAMPING): Plan {
   const members = runners.filter(r => pool.every(l => r.labels.includes(l)))
   const want = new Map(runners.map(r => [r.id, new Set<string>()]))
   for (const role of ROLES) {
-    const homes = members.filter(r => r.labels.some(l => role.homes.includes(l)))
-    // A home that is down keeps the label while another home is up: offline, it takes no job.
-    const holders = homes.some(isUp) ? homes : members
-    if (holders !== homes) {
+    const homes = members.filter(r => r.labels.some(l => role.homes.includes(l))).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    // ONE of them: the one that has the label (it stays put), else the first by name.
+    const oneOf = (list: Runner[]) => [list.find(r => r.labels.includes(role.label)) ?? list[0]]
+    const upHomes = homes.filter(isUp)
+    let holders: Runner[]
+    if (upHomes.length) {
+      // A home that is down keeps the label while another home is up: offline, it takes no job.
+      // A role carried by one home moves off it, to a home that can take the job.
+      holders = role.one ? oneOf(upHomes) : homes
+    } else if (role.noneUp === 'wait' && homes.length) {
+      holders = role.one ? oneOf(homes) : homes
+      notes.push(`${role.label}: ${homes.map(r => r.name).join(', ')} down: its jobs wait for ${holders.map(r => r.name).join(', ')}`)
+    } else {
+      holders = members
       const why = homes.length ? `${homes.map(r => r.name).join(', ')} down` : 'no home in the pool'
       notes.push(`${role.label}: ${why}: every runner of the pool carries it`)
     }
