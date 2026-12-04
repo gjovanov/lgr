@@ -133,7 +133,11 @@ the light jobs.
   or unset: no label is touched.
 - As mars shuts down, `lgr-ci-roles-handover.service` counts its runners as down for ten minutes,
   so jupiter takes the light jobs while mars reboots (the night's e2e waits for mars). Stopping that
-  unit by hand hands nothing over.
+  unit by hand hands nothing over. Proven at the reboot of 2026-12-04: `systemctl reboot` at
+  22:05:03Z, the handover at 22:05:33Z, jupiter carrying `lgr-light` by 22:05:46Z, the mars runners
+  offline at 22:06:34Z and online again at 22:08:55Z, `lgr-e2e` left where it was. ⚠ mars keeps
+  no journal across a boot, so `journalctl -b -1` shows nothing of it: `host-down.json` is its
+  record (`until`, less the ten minutes, is when it ran).
 - It adds and removes `lgr-suite`, `lgr-light` and `lgr-e2e`, nothing else, and when it cannot read GitHub
   it changes nothing: the labels stay as they are, every role at home almost all of the time. A
   runner taken out of rotation by hand ("Operations") loses its role at the next tick, and gets it
