@@ -1031,87 +1031,22 @@ jobs:
           files: release/*
           body_path: notes/NOTES.md
 
-      # ⚠ **Last, and only once the release is published** — the same step, and the same order, as
-      # `desktop-promote.yml`. `DESKTOP_RELEASE_VERSION` is how the hub learns which desktop build is
-      # current (#93); naming a version before its release exists points every till at a dead link.
-      # A draft is skipped: it goes through promote, which does this itself.
-      - name: Tell the fleet (set DESKTOP_RELEASE_VERSION in lgr-deploy)
+      # ⚠ Publishing offers it to no till. `DESKTOP_RELEASE_VERSION` is how the hub learns which
+      # desktop build is current (#93), and lgr-deploy sets it with its own *Promote a desktop
+      # release* workflow: that checks the published release the way a till meets it (the updater
+      # installers, their minisign signatures, the version each was signed for), then commits the
+      # offer with that repository's own token. Until 2026-12 this step pushed the offer itself with
+      # `LGR_DEPLOY_TOKEN`, a cross-repository token that was never set, so every offer was a hand
+      # edit anyway (gjovanov/lgr-deploy#157). A draft is skipped: `desktop-promote.yml` publishes it.
+      - name: What offers it to the tills
         if: steps.version.outputs.draft != 'true'
         env:
-          # A fine-grained PAT with `contents: write` on gjovanov/lgr-deploy ONLY. Absent is fine.
-          DEPLOY_TOKEN: ${{ secrets.LGR_DEPLOY_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          set -euo pipefail
-
-          # ⚠ A missing token does NOT fail the job: the release is already published, and failing
-          # here would report a successful release as a failure. ⚠ But it is not quiet either (#149):
-          # a `::warning` was all 0.1.6 said, the run was green, and nobody learned the fleet had not
-          # been told until a manual investigation. An ERROR annotation heads the run page, and the
-          # summary carries the exact edit to make by hand.
-          if [ -z "${DEPLOY_TOKEN:-}" ]; then
-            echo "::error title=Fleet NOT notified::LGR_DEPLOY_TOKEN is not set, so DESKTOP_RELEASE_VERSION was left alone and no till is offered ${VERSION}. The release itself is published. Make the edit in this run's summary by hand, or set the secret (#149)."
-            {
-              echo "## ⚠ ${VERSION} is published but NOT offered to the fleet"
-              echo
-              echo "\`LGR_DEPLOY_TOKEN\` is not set on this repository (#149), so \`lgr-deploy\` was not changed."
-              echo "Tills keep being told they are up to date until it is. In \`gjovanov/lgr-deploy\`:"
-              echo
-              echo '```sh'
-              echo "sed -i -E \"s|^(  DESKTOP_RELEASE_VERSION:).*|\\1 '${VERSION}'|\" k8s/base/configmap-lgr-config.yaml"
-              echo "sed -i -E \"s|^(        lgr\\.app/desktop-release:).*|\\1 '${VERSION}'|\" k8s/base/deployment-lgr.yaml"
-              echo "git commit -am 'chore(desktop): offer ${VERSION} to the fleet (released ${TAG})' && git push"
-              echo '```'
-            } >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          # A tag push's version comes from the tag name, unchecked so far; it goes into a sed below.
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::refusing to offer a version the fleet cannot compare: '$VERSION' (from tag '$TAG')"
-            exit 1
-          fi
-
-          git clone --depth 1 "https://x-access-token:${DEPLOY_TOKEN}@github.com/gjovanov/lgr-deploy.git" deploy
-          cd deploy
-          CM=k8s/base/configmap-lgr-config.yaml
-          test -f "$CM"
-
-          # ⚠ Surgical, anchored replacement of ONE line each — never a blanket sed over the file.
-          if ! grep -Eq '^  DESKTOP_RELEASE_VERSION:' "$CM"; then
-            echo "::warning title=Key absent::$CM has no DESKTOP_RELEASE_VERSION line, so nothing was changed."
-            exit 0
-          fi
-          sed -i -E "s|^(  DESKTOP_RELEASE_VERSION:).*|\1 '${VERSION}'|" "$CM"
-          # ⚠ EMPTY, not a GitHub link: the releases are in a private repository, so a link 404s for
-          # every till operator. Empty makes the hub link its own `/api/desktop/download/<version>`.
-          if grep -Eq '^  DESKTOP_RELEASE_URL:' "$CM"; then
-            sed -i -E "s|^(  DESKTOP_RELEASE_URL:).*|\1 ''|" "$CM"
-          fi
-
-          # ⚠ The configmap alone changes nothing: `envFrom` is read when a pod STARTS, and editing a
-          # configmap restarts nothing. Bumping this pod-template annotation in the same commit is
-          # what rolls the pods, so they start with the new value (ArgoCD applies the configmap
-          # before the Deployment).
-          DEP=k8s/base/deployment-lgr.yaml
-          if ! grep -Eq '^        lgr\.app/desktop-release:' "$DEP"; then
-            echo "::error::$DEP has no lgr.app/desktop-release annotation, so the pods would keep the old value. Add it once under spec.template.metadata.annotations."
-            exit 1
-          fi
-          sed -i -E "s|^(        lgr\.app/desktop-release:).*|\1 '${VERSION}'|" "$DEP"
-
-          # A sed that matched nothing leaves the file looking fine, so verify before committing.
-          grep -E "^  DESKTOP_RELEASE_(VERSION|URL):" "$CM"
-          grep -Fq "DESKTOP_RELEASE_VERSION: '${VERSION}'" "$CM" || { echo "::error::the edit did not take"; exit 1; }
-          grep -Fq "lgr.app/desktop-release: '${VERSION}'" "$DEP" || { echo "::error::the annotation edit did not take"; exit 1; }
-
-          if git diff --quiet; then
-            echo "::notice title=Already current::DESKTOP_RELEASE_VERSION was already ${VERSION}."
-            exit 0
-          fi
-
-          git -c user.name='lgr-ci' -c user.email='ci@lgrai.app' \
-            commit -am "chore(desktop): offer ${VERSION} to the fleet (released ${TAG})"
-          git push origin HEAD:master
-          echo "::notice title=Fleet notified::DESKTOP_RELEASE_VERSION=${VERSION}; the lgr pods roll within ~60s (ArgoCD), which is when tills are offered it."
+          echo "::notice title=Offered to no till yet::desktop-v${VERSION} is published. Tills are offered it once lgr-deploy's Promote a desktop release workflow runs with version ${VERSION}."
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### desktop-v${VERSION} is published, and offered to no till yet
+          Tills are offered it once it is promoted: run the *Promote a desktop release* workflow in
+          lgr-deploy with version \`${VERSION}\` (a dry run first), or
+          \`scripts/promote-desktop-release.sh ${VERSION}\` there.
+          EOF
