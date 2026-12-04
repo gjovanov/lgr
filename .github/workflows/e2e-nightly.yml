@@ -48,10 +48,12 @@ jobs:
     name: e2e (playwright)
     # FR-24.21: one shell, the one SPA (`packages/web`). Until the delete this ran on both shells
     # (FR-24.16); `nightly.ts` still asserts the shell it is served before the suite starts.
-    # Same routing as `ci.yml`, as a light job: a pull request from a fork never runs on our hosts.
-    # Light because the night's suite would hold the suite's runner for half an hour (28 min on
-    # jupiter, 40 on a mars runner, 2026-11-20..12-04), and nobody waits for it.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_LIGHT_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # Same routing as `ci.yml`, with a role of its own: a pull request from a fork never runs on our
+    # hosts. ONE mars runner carries `lgr-e2e` (infra/ci-runner/README.md, "Roles"), so two of these
+    # at once wait for each other: on both mars runners they held every build and type-check for
+    # 40 minutes, and on jupiter one holds the suite's runner for half an hour (28 min there, 40 on
+    # a mars runner, 2026-11-20..12-04).
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_E2E_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 60
     # For the `report` job. Empty when this job ended before its `findings` step.
     outputs:
