@@ -4,7 +4,7 @@ name: e2e (nightly)
 # `ci.yml` used to say: the nightly cron on mars was roomler-ai's. `desktops-security.spec` named a
 # route that never existed for four weeks, and nobody could have known.
 #
-# Not on every pull request: it holds one of the two mars runners for about 15 minutes, against
+# Not on every pull request: it holds one of the two mars runners for about 40 minutes, against
 # CI's 5. To run it for a branch: `gh workflow run e2e-nightly.yml --ref <branch>`. A pull request
 # that changes this file or its script runs it by itself, so such a change is proven before it
 # becomes the night's problem.
@@ -48,8 +48,10 @@ jobs:
     name: e2e (playwright)
     # FR-24.21: one shell, the one SPA (`packages/web`). Until the delete this ran on both shells
     # (FR-24.16); `nightly.ts` still asserts the shell it is served before the suite starts.
-    # Same routing as `ci.yml`: a pull request from a fork never runs on mars.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # Same routing as `ci.yml`, as a light job: a pull request from a fork never runs on our hosts.
+    # Light because the night's suite would hold the suite's runner for half an hour (28 min on
+    # jupiter, 40 on a mars runner, 2026-11-20..12-04), and nobody waits for it.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_LIGHT_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 60
     # For the `report` job. Empty when this job ended before its `findings` step.
     outputs:

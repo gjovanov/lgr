@@ -1,0 +1,12 @@
+# Every 30 s: a job that waits for a role nobody carries starts within ~40 s of the label landing
+# (2026-12-04, run 47422461023), and a role moves after its home has been down for 60 s.
+[Unit]
+Description=LGR CI: keep the runners' role labels right
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -240,7 +240,7 @@ describe('the guest starts only behind its guard', () => {
 })
 
 describe('the runner in the guest is the runner on mars', () => {
-  it('the same image, the same caps, and the label the repository variable names', () => {
+  it('the same image, the same caps, and the labels the repository variables name', () => {
     const version = /^ARG RUNNER_VERSION=(\S+)$/m.exec(text(join(DIR, 'Dockerfile')))?.[1]
     expect(version).toBeTruthy()
     expect(register).toContain(`gh-runner-lgr:${version}`)
@@ -249,8 +249,9 @@ describe('the runner in the guest is the runner on mars', () => {
       expect(register).toContain(cap)
       expect(readme).toContain(cap)
     }
-    expect(register).toContain('-e RUNNER_LABELS=lgr-linux,lgr-jupiter')
-    expect(readme).toContain('-e RUNNER_LABELS=lgr-linux,lgr-mars')
+    // The pool, the host, and the role the host is home to (README "Roles").
+    expect(register).toContain('-e RUNNER_LABELS=lgr-linux,lgr-jupiter,lgr-suite \\')
+    expect(readme).toContain('-e RUNNER_LABELS=lgr-linux,lgr-mars,lgr-light \\')
     expect(text(join(ROOT, '.github/workflows/ci.yml'))).toContain('`["self-hosted","lgr-linux"]`')
   })
 

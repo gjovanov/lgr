@@ -1,0 +1,26 @@
+# As this host shuts down, while the network, DNS and Docker are still up: its runners count as down
+# for ten minutes, so the light role is on the other host's runner while this one reboots (README
+# "Roles"). It does nothing at start, and nothing when the unit is stopped by hand
+# (--only-at-shutdown).
+# A crash gets no handover: the reconciler is down with this host, so light jobs wait until it is
+# back. That is the one outage the roles do not route around (README "Roles", by hand).
+[Unit]
+Description=LGR CI: hand this host's runner roles over as it shuts down
+After=network-online.target nss-lookup.target docker.service dbus.service
+Wants=network-online.target
+# At shutdown the reconciler's own timer and tick stop first, so no tick runs beside this one.
+Before=lgr-ci-roles.service lgr-ci-roles.timer
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=gjovanov
+Environment=HOME=/home/gjovanov
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+StateDirectory=lgr-ci-roles
+ExecStart=/bin/true
+ExecStop=/home/gjovanov/.bun/bin/bun /opt/lgr-ci-roles/runner-roles.ts --host-down lgr-mars --for 600 --only-at-shutdown
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

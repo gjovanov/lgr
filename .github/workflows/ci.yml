@@ -8,7 +8,7 @@ name: CI
 # push to master, on Linux only, and finishes in minutes. The per-platform desktop builds and the
 # Windows smoke live in `desktop-ci.yml` (FR-14.35), and the Playwright suite in `e2e-nightly.yml`.
 #
-# ⚠ Where the Linux jobs run (2026-10-30; three runners since 2026-11-12):
+# ⚠ Where the Linux jobs run (2026-10-30; three runners since 2026-11-12, by role since 2026-12-04):
 # - A pull request from a FORK runs on GitHub-hosted `ubuntu-24.04`, whatever else is set: code from
 #   outside never runs on our hosts. (Fork pull requests from any outside contributor also need
 #   approval before they run at all: the repository's `all_external_contributors` rule.)
@@ -20,6 +20,13 @@ name: CI
 #   47 minutes behind 153 of roomler-ai's jobs. Minutes cost nothing (the repository is public); the
 #   queue is the cost. Moving lgr to an organization of its own would give it its own 20, and then
 #   the variable can say hosted.
+# - On self-hosted runners a job names its ROLE, not a host. The suite reads LGR_SUITE_RUNNER
+#   (`["self-hosted","lgr-suite"]`), the builds and the type-check read LGR_LIGHT_RUNNER
+#   (`["self-hosted","lgr-light"]`). The suite takes 4.3 min on jupiter and 9.9 on mars; a build
+#   takes 3.7 and 5.0. So jupiter carries `lgr-suite` and the mars pair `lgr-light`, and a
+#   reconciler on mars gives a role to every runner while the runners it belongs on are down
+#   (infra/ci-runner/README.md, "Roles"). A role variable that is unset falls back to
+#   LGR_LINUX_RUNNER: deleting both goes back to any runner taking any job.
 # - Pinned `ubuntu-24.04`, not `ubuntu-latest`: that label began moving to Ubuntu 26 on 2026-10-19,
 #   and an image's contents are not a contract. The self-hosted runner image is Ubuntu 24.04 too.
 
@@ -69,8 +76,9 @@ jobs:
   #   master's run after a merge onto an unmoved master is the pull request's run, file for file.
   test-shard:
     name: ${{ strategy.job-total == 1 && 'test (ubuntu)' || format('test (ubuntu, shard {0}/{1})', matrix.shard, strategy.job-total) }}
-    # The routing the header describes; this expression is repeated on every Linux job.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # The routing the header describes, for the suite's role. This expression is repeated on every
+    # Linux job, with the role that job needs (unit/ci-runner-roles.test.ts).
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_SUITE_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     # A shard takes a few minutes. A hang should not hold a runner for half an hour.
     timeout-minutes: 20
     strategy:
@@ -254,6 +262,7 @@ jobs:
     name: test (ubuntu, all shards)
     needs: test-shard
     if: ${{ !cancelled() && (github.event.pull_request.head.repo.fork || !contains(vars.LGR_LINUX_RUNNER, 'self-hosted')) }}
+    # It runs only where the Linux jobs run hosted (the `if:` above), so it names no role.
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
@@ -286,8 +295,8 @@ jobs:
 
   build:
     name: build + clippy (ubuntu)
-    # The routing the header describes.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # The routing the header describes, for a light job.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_LIGHT_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 30
     steps:
       # ⚠ Self-hosted only. The runners' /tmp is a 3 GB tmpfs (infra/ci-runner/README.md), and a run
@@ -528,8 +537,8 @@ jobs:
   # floating-promise rule reads the same tsconfig files.
   typecheck:
     name: typecheck + lint (ubuntu)
-    # The routing the header describes.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # The routing the header describes, for a light job.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_LIGHT_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
