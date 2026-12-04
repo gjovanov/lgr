@@ -810,12 +810,20 @@ A cell that cannot exist is recorded **NA, with the reason**, never skipped.
   The release PR carries this as a checklist.
 
   ⚠ **Changed 2026-10-13: the gate is opt-in.** `desktop-release.yml` now PUBLISHES by default,
-  on a tag and on a dispatch, and itself sets `DESKTOP_RELEASE_VERSION`/`_URL` in lgr-deploy
-  (needs the `LGR_DEPLOY_TOKEN` secret) once the release exists. The three conditions above are
-  enforced only for a release dispatched with `draft: true` and promoted by
-  `desktop-promote.yml`. Reason: the gate never worked for a dispatched draft — a draft creates
-  no git tag (`untagged-…`), and promote starts by checking out the tag. A dispatch builds
-  `windows-linux` by default; macOS only with `all` or a tag.
+  on a tag and on a dispatch. The three conditions above are enforced only for a release
+  dispatched with `draft: true` and promoted by `desktop-promote.yml`. Reason: the gate never
+  worked for a dispatched draft — a draft creates no git tag (`untagged-…`), and promote starts by
+  checking out the tag. A dispatch builds `windows-linux` by default; macOS only with `all` or a
+  tag.
+
+  ⚠ **Changed 2026-12-04: publishing offers it to no till.** The offer, `DESKTOP_RELEASE_VERSION`,
+  is set in lgr-deploy by its *Promote a desktop release* workflow (`scripts/promote-desktop-release.sh`,
+  `docs/PROMOTE-DESKTOP-RELEASE.md` there). It checks the published release the way a till meets it
+  (not a prerelease; each updater installer once, named for the version, with a `.sig` that minisign
+  accepts with the key of this release and of the release on offer now, signed for that version's
+  file), then commits the offer with that repository's own token. Until then both workflows here
+  pushed the offer themselves with `LGR_DEPLOY_TOKEN`, a cross-repository token that was never set,
+  so every offer from 0.1.6 to 0.1.15 was a hand edit (gjovanov/lgr-deploy#157).
 - **The field-verification log.** This FR keeps one, in roomler's convention (`roomler-ai` →
   `docs/fr/FR-27-…md`): per release and per finding, the **baseline run showing the failure**, the
   fixed run, run links and versions. A check never seen failing is not evidence.
