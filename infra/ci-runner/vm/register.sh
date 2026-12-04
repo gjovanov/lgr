@@ -12,6 +12,6 @@ sudo docker run -d --name gh-runner-lgr-$i --restart unless-stopped \
   --tmpfs /tmp:rw,exec,nosuid,size=3g \
   -e REPO_URL=https://github.com/gjovanov/lgr \
   -e RUNNER_NAME=jupiter-lgr-$i \
-  -e RUNNER_LABELS=lgr-linux,lgr-jupiter \
+  -e RUNNER_LABELS=lgr-linux,lgr-jupiter,lgr-suite \
   -v gh-runner-lgr-$i-state:/runner-state \
   gh-runner-lgr:2.338.0

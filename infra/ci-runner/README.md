@@ -2,6 +2,10 @@
 
 ## Why
 
+> **Since 2026-12-04 a job names its ROLE, and the suite runs on jupiter** ("Roles", below). Three
+> weeks after the third runner, pull requests waited longer than before it: the suite had grown by
+> 40 %, and it ran on a mars runner two times in three, at 2.3 times jupiter's time.
+
 > **Since 2026-11-12 there is a third runner, and it is not on mars.** Two runners were a
 > queue: over the first 25 green pull-request runs after #654 a run's own work took 7 minutes, and
 > its wall clock 10.7 at the median and 22.8 at the 90th percentile, all of the difference waiting
@@ -48,6 +52,8 @@ The Linux jobs (all but a fork's) read their runner from the repository variable
 | `["self-hosted","lgr-mars"]` | the two mars runners only (the default from 2026-10-30 to 2026-11-12). It takes the jupiter runner out of service without touching it |
 | `"ubuntu-24.04"`, or unset | GitHub-hosted: the suite in three shards of 4 CPUs |
 
+On self-hosted runners each job then goes to a runner of its role ("Roles", below).
+
 ```bash
 gh variable set LGR_LINUX_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-linux"]'  # all three
 gh variable set LGR_LINUX_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-mars"]'   # mars only
@@ -59,7 +65,8 @@ the container: `RUNNER_LABELS` is read once, when a runner registers. The two ma
 registered as `lgr-mars` and were given `lgr-linux` afterwards
 (`gh api -X POST repos/gjovanov/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-linux'`), and the
 jupiter runner registered as `lgr-linux,lgr-jupiter`. A runner that registers again gets what its
-`RUNNER_LABELS` says, which is why the commands below name both labels. `lgr-jupiter` and `lgr-mars`
+`RUNNER_LABELS` says, which is why the commands below name every label: the pool, the host, and the
+role the host is home to ("Roles"). `lgr-jupiter` and `lgr-mars`
 also let a branch pin a run to one host (a scratch branch whose `runs-on` names the label, started
 with `gh workflow run ci.yml --ref <branch>`): that is how the jupiter runner ran the whole suite
 before any real job could reach it.
@@ -71,6 +78,74 @@ the image is what the tests, the apt package names and mongodb-memory-server's m
 
 ⚠ While the variable points at mars, a job with no online runner **queues** instead of failing.
 If CI sits at "Waiting for a runner", check the containers below, or flip the variable.
+
+## Roles: which runner takes which job (since 2026-12-04)
+
+Each job names the role it needs, not a host, through two more repository variables. The workflows
+read them only while `LGR_LINUX_RUNNER` names self-hosted runners, and fall back to it when they
+are unset:
+
+| Variable | Value | Jobs |
+|---|---|---|
+| `LGR_SUITE_RUNNER` | `["self-hosted","lgr-suite"]` | `test (ubuntu)` |
+| `LGR_LIGHT_RUNNER` | `["self-hosted","lgr-light"]` | `build + clippy`, `typecheck + lint`, `e2e smoke`, the night's e2e |
+
+**Why.** The suite is the longest job, and CPU-bound: 4.3 min on jupiter against 9.9 on a mars
+runner (medians, 2026-11-20 to 12-04), 13.9 at the 90th percentile when both mars runners were
+busy. A build takes 3.7 and 5.0. While any runner took any job, a pull request's suite ran on mars
+two times in three, and its checks took 10.1 min at the median and 25.0 at the 90th percentile (115
+green runs; 28 % of that was waiting for a runner). Those runs replayed on the same three runners,
+with the suite on jupiter and everything else on mars: 5.9 and 15.0. Three shards gave 7.2 and
+19.7, and sending a suite that had waited to mars did worse at every threshold tried: a mars suite
+is long, and it takes the runner a light job needed. The night's e2e is light too: 28 min on
+jupiter would hold the suite's runner for half an hour.
+
+**Who carries which role** is decided by a reconciler on mars, every 30 s
+(`roles/runner-roles.ts`, run by `lgr-ci-roles.timer` as the user whose `gh` is signed in):
+- A role's homes carry its label: `lgr-suite` on jupiter, `lgr-light` on the mars pair.
+- While no home of a role is up, every runner of the pool carries it. A runner counts as down after
+  a minute offline and as up again after two minutes online, so a runner that updates itself
+  (seconds offline) moves nothing, and a guest that keeps dying does not keep pulling the suite back.
+  A job that is already waiting starts once a runner has the label: GitHub matches labels each time
+  a runner asks for work (41 s after the label, on 2026-12-04).
+- The pool is what `LGR_LINUX_RUNNER` names: `["self-hosted","lgr-mars"]` still takes jupiter
+  out of service, since at the next tick the mars pair carries both roles and jupiter none. Hosted
+  or unset: no label is touched.
+- As mars shuts down, `lgr-ci-roles-handover.service` counts its runners as down for ten minutes,
+  so jupiter takes the light jobs while mars reboots. Stopping that unit by hand hands nothing over.
+- It adds and removes `lgr-suite` and `lgr-light`, nothing else, and when it cannot read GitHub
+  it changes nothing: the labels stay as they are, every role at home almost all of the time. A
+  runner taken out of rotation by hand ("Operations") loses its role at the next tick, and gets it
+  back with `lgr-linux`.
+
+⚠ **Mars crashing is the outage the roles do not route around.** The reconciler goes down with
+it, and light jobs wait until mars is back. For a long one, delete `LGR_LIGHT_RUNNER` (light jobs
+then take any runner of the pool, jupiter included) and set it again afterwards.
+
+```bash
+gh variable set LGR_SUITE_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-suite"]'
+gh variable set LGR_LIGHT_RUNNER -R gjovanov/lgr --body '["self-hosted","lgr-light"]'
+# Back to any runner taking any job:
+gh variable delete LGR_SUITE_RUNNER -R gjovanov/lgr; gh variable delete LGR_LIGHT_RUNNER -R gjovanov/lgr
+```
+
+⚠ Set them only while the labels are on the runners: a job that asks for a role nobody carries
+waits for one.
+
+**On mars**, from a checkout, as the user whose `gh` is signed in (it needs admin on this repository):
+
+```bash
+bash infra/ci-runner/roles/install.sh --dry-run    # copies the files, then a tick that changes nothing
+bash infra/ci-runner/roles/install.sh              # enables the timer and the handover
+journalctl -u lgr-ci-roles -u lgr-ci-roles-handover --since -1h   # a tick says only what it changed
+```
+
+An update is the installer again: each tick reads the script afresh. Between ticks the state is in
+`/var/lib/lgr-ci-roles` (`state.json`; `host-down.json` after a shutdown). To remove it:
+`sudo systemctl disable --now lgr-ci-roles.timer lgr-ci-roles-handover.service`, delete both
+variables, then the role labels
+(`gh api -X DELETE repos/gjovanov/lgr/actions/runners/<id>/labels/lgr-suite`). A host added for
+the suite goes in `ROLES`' homes in `runner-roles.ts`, and registers with `lgr-suite`.
 
 ## What runs where
 
@@ -187,14 +262,15 @@ for i in 1 2; do
     --tmpfs /tmp:rw,exec,nosuid,size=3g \
     -e REPO_URL=https://github.com/gjovanov/lgr \
     -e RUNNER_NAME=mars-lgr-$i \
-    -e RUNNER_LABELS=lgr-linux,lgr-mars \
+    -e RUNNER_LABELS=lgr-linux,lgr-mars,lgr-light \
     -v gh-runner-lgr-$i-state:/runner-state \
     gh-runner-lgr:2.338.0
 done
 ```
 
 Check: `gh api repos/gjovanov/lgr/actions/runners --jq '.runners[] | "\(.name) \(.status) \([.labels[].name] | join(","))"'`
-shows `mars-lgr-1`, `mars-lgr-2` and `jupiter-lgr-1` as `online`, each with `lgr-linux`.
+shows `mars-lgr-1`, `mars-lgr-2` and `jupiter-lgr-1` as `online`, each with `lgr-linux` and its role
+(`lgr-light` on mars, `lgr-suite` on jupiter).
 
 Then what a runner can reach, from inside it (`vm/guard-check.sh`, sent on stdin):
 
@@ -236,7 +312,8 @@ of a page under test.
   `gh api -X PUT repos/gjovanov/lgr/actions/runners/<id>/labels -f 'labels[]=lgr-proof'` replaces
   its own labels in one call (`self-hosted`, `Linux` and `X64` stay). No real job reaches it any
   more, and a scratch branch whose `runs-on` lines name `["self-hosted","lgr-proof"]` does. Back
-  into rotation: the same call with `-f 'labels[]=lgr-linux' -f 'labels[]=lgr-mars'`.
+  into rotation: the same call with `-f 'labels[]=lgr-linux' -f 'labels[]=lgr-mars'`; the reconciler gives
+  it its role at its next tick ("Roles").
 - **Make a container again** (another network, a new image): take it out of rotation first, wait
   until it runs no job, then
   ```bash
@@ -451,8 +528,8 @@ not load a single page (above). The branch and its runs are deleted afterwards.
 
 - **Start:** `sudo systemctl start lgr-ci-runner` (after a shutdown: `restart`). ⚠ Not `virsh
   start`: the guest would run without its mark for the OOM killer.
-- **Stop:** `sudo virsh shutdown lgr-ci-runner-1` (9 s). The runner goes offline and waiting jobs
-  go to the other runners.
+- **Stop:** `sudo virsh shutdown lgr-ci-runner-1` (9 s). The runner goes offline, and a minute or
+  two later the mars pair carries the suite's role and takes the waiting suites ("Roles").
 - **Out of service without touching the host:** the variable back to `["self-hosted","lgr-mars"]`.
 - **Into the guest:** from jupiter, `ssh -i ~/.ssh/lgr_ci_runner_ed25519 ops@10.10.130.10`.
   Nothing else reaches it.

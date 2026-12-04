@@ -1,0 +1,17 @@
+# One tick of the CI runners' role labels (runner-roles.ts; README "Roles"). Started by
+# lgr-ci-roles.timer every 30 s. As the user whose `gh` is signed in on this host: the reconciler
+# asks `gh auth token` for the token, the same one the build host's scripts use.
+[Unit]
+Description=LGR CI: give each self-hosted runner the role labels it should carry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gjovanov
+Environment=HOME=/home/gjovanov
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# /var/lib/lgr-ci-roles, owned by the user above: what a tick remembers between ticks.
+StateDirectory=lgr-ci-roles
+ExecStart=/home/gjovanov/.bun/bin/bun /opt/lgr-ci-roles/runner-roles.ts
+TimeoutStartSec=60

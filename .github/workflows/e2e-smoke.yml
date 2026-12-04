@@ -32,8 +32,8 @@ permissions:
 jobs:
   smoke:
     name: e2e smoke (playwright)
-    # Same routing as `ci.yml`: a pull request from a fork never runs on our hosts.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    # Same routing as `ci.yml`, as a light job: a pull request from a fork never runs on our hosts.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_LIGHT_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     steps:
       # The pull request's files, from the API: nothing to check out to know them.
