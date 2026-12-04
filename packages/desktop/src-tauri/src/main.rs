@@ -1826,6 +1826,16 @@ fn main() {
     // is running, and this process has exited for it.
     start_guard();
 
+    // ⚠ THROWAWAY vmtest crash build for lgr#999's lane. NEVER MERGED: its branch and its draft
+    // release are deleted once the lane has run. While the lane's marker file sits next to
+    // `startup-error.log`, every start that the guard above lets through dies here, before any
+    // window, which is the crash loop the guard must answer by going back to the kept installer.
+    // Without the marker this is an ordinary build, so these signed bytes brick nothing elsewhere.
+    if local_data_dir_without_app().is_some_and(|d| d.join("vmtest-crash-loop").exists()) {
+        fallback_log("vmtest crash build: panicking before the UI on purpose (lgr#999 lane)");
+        panic!("vmtest crash build: panicking before the UI on purpose (lgr#999 lane)");
+    }
+
     let requested_view = args
         .iter()
         .find_map(|a| a.strip_prefix("--view="))
