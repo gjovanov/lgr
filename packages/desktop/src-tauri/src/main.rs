@@ -31,6 +31,7 @@ mod paths;
 mod settings;
 mod socket;
 mod status;
+mod sysproxy;
 mod trust;
 mod update;
 mod install;
@@ -213,6 +214,9 @@ fn save_settings(app: AppHandle, incoming: settings::Settings) -> Result<setting
     // (FR-14.11), and a server URL carrying a path would misdirect every path resolved against it.
     s.server_url = validate::normalize_server_url(&s.server_url)
         .ok_or_else(|| "That does not look like a server address.".to_string())?;
+    // FR-14.32 / lgr#1014 — the Proxy override, stored one way (`http://host:port`) or refused with
+    // a code the page translates. The routes take it from the save that follows (`settings::save`).
+    s.proxy = sysproxy::normalize_override(&s.proxy)?;
     // ⚠ What this desktop trusts is enrollment's to change, never the page's (FR-20.29): a pin is
     // written only after a pairing has checked the CA against its fingerprint. The proxy's port and
     // the window's server are the shell's own bookkeeping (FR-20.32): a page holding a copy read
@@ -1893,6 +1897,14 @@ fn main() {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
+            // lgr#1014 — the desktop's own Proxy override, in force before the first call it carries.
+            // `settings::save` keeps it in step after this.
+            if let Err(e) = sysproxy::set_override(&settings::load(&handle).proxy) {
+                logger.warn(&format!("system proxy: the Proxy override setting is not a proxy address ({e}) and is not used"));
+            }
+            // lgr#1014 — where the way out for the shell's own calls is read from, and what it says:
+            // the first thing to check when a till behind a corporate proxy cannot reach its server.
+            logger.info(&format!("system proxy: {}", sysproxy::describe()));
             let st = AppState::new(logger);
             if let Some(v) = requested_view {
                 if let Ok(mut pending) = st.pending_view.lock() {
@@ -1900,6 +1912,13 @@ fn main() {
                 }
             }
             app.manage(st);
+            // lgr#1014 — the proxy floor's two lines: a proxy passed over, and one carrying calls again.
+            let log_to = handle.clone();
+            sysproxy::set_log(move |level, line| {
+                if let Some(st) = log_to.try_state::<AppState>() {
+                    st.logger.line(level, line);
+                }
+            });
             #[cfg(unix)]
             quit_on_signals(&handle);
 

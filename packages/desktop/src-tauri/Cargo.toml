@@ -55,7 +55,10 @@ x509-cert = { version = "0.2", features = ["pem"] }
 # is not. Every one of these was already in the lock through reqwest and Tauri; tokio runs on
 # Tauri's own runtime (`tauri::async_runtime`). tokio-rustls without its aws-lc default.
 hyper = { version = "1", features = ["server", "client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+# lgr#1014 — and `client-proxy`'s `Matcher`, the reading of the proxy environment variables (and of
+# macOS's settings, `client-proxy-system`) that reqwest itself uses, so the sockets agree with the
+# HTTP calls (`sysproxy.rs`). Both features were already on through reqwest and the updater.
+hyper-util = { version = "0.1", features = ["tokio", "client-proxy", "client-proxy-system"] }
 http-body-util = "0.1"
 bytes = "1"
 tokio = { version = "1", features = ["net", "io-util", "rt", "time", "sync", "macros"] }
@@ -81,7 +84,9 @@ serialport = { version = "4", default-features = false }
 # the firewall for a multicast listener of its own. 0.59 was already in the lock.
 # lgr#811 — and `WSAPoll`, the wait the hub's sockets are read with (`socket.rs`).
 # lgr#999 — and `OpenMutexW`, for the start guard to tell a second launch from a start of its own.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock", "Win32_System_Threading"] }
+# lgr#1014 — and WinHTTP's reading of Internet Options and of a PAC script, and the registry, for the
+# machine's own settings when a GPO makes them per machine (`sysproxy.rs`).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # FR-20.28 — the same off Windows, with a pure-Rust mDNS client.

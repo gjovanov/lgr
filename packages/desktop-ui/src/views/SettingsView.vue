@@ -263,7 +263,9 @@ async function commit() {
     await load()
     showSuccess(t('shell.common.saved'))
   } catch (e: any) {
-    showError(String(e?.message || e))
+    const message = String(e?.message || e)
+    // The one refusal that is a code rather than a sentence (`sysproxy.rs`, lgr#1014).
+    showError(message === 'proxy_invalid' ? t('shell.settings.proxyInvalid') : message)
   } finally {
     saving.value = false
   }
