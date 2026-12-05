@@ -143,7 +143,11 @@ and that site could send back a code for its own account (a login CSRF).
 Everything the shell sends to its server goes through one client per server (`trust.rs`):
 enrollment, tokens, `/self`, the update manifest and download, presence, and the fiscal bridge.
 - **lgrai.app**, like any name a public CA can vouch for, is trusted through the OS store and
-  reached through the system proxy, so a TLS-inspecting middlebox whose root came by GPO works.
+  reached through the machine's proxy, so a TLS-inspecting middlebox whose root came by GPO works.
+  `sysproxy.rs` decides the route for every call, sockets included (tunnelled with `CONNECT`): the
+  desktop's proxy override, else a proxy environment variable, else Internet Options as the window
+  reads them, WPAD and PAC first (FR-14.32, lgr#1014). A proxy the shell cannot use (no answer, or
+  a Windows sign-in) is passed over for ten minutes and the calls go straight out, as before.
 - **An LGR Server on the shop's network** (a master, FR-20) is trusted by the CA it was paired
   with and nothing else: no OS store and no proxy. Every request and WebSocket upgrade to it also
   carries the desktop's token in `X-LGR-Desktop-Token`, which its LAN listener asks for.

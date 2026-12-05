@@ -532,6 +532,8 @@ pub fn install(
         .map_err(|e| e.to_string())?;
     // FR-20.31 — the plugin builds its own client, for the manifest AND the bytes, so a master's pin
     // goes in through `configure_client`: its CA alone, no proxy, and its LAN's credential header.
+    // Anything else takes the machine's proxy (lgr#1014): the plugin's own reading of it is only the
+    // user's Internet Options, never the machine's or a PAC script.
     // ⚠ The two signature checks below are untouched by this: a pin decides who the bytes come
     // from, the minisign key and the platform signature decide whether they run.
     if let Some(tls) = crate::trust::pinned_tls(server_url)? {
@@ -540,6 +542,13 @@ pub fn install(
             .configure_client(move |client| client.use_preconfigured_tls(tls.clone()))
             .header(crate::trust::DESKTOP_TOKEN_HEADER, token.clone())
             .map_err(|e| e.to_string())?;
+    } else if !crate::sysproxy::reqwest_decides() {
+        // lgr#1014 — the machine's proxy, as for every other call to the hub. The manifest and the
+        // installer both come from the hub (`/api/desktop/download/*`), so its route serves both.
+        builder = match crate::sysproxy::checked_route(server_url) {
+            crate::sysproxy::Route::Via(proxy) => builder.proxy(url::Url::parse(&proxy.url()).map_err(|e| e.to_string())?),
+            crate::sysproxy::Route::Direct => builder.no_proxy(),
+        };
     }
     let updater = builder
         // ⚠ Our rule, not the plugin's: one definition of "newer" (`update::is_upgrade`, which

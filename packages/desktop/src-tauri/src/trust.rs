@@ -1,7 +1,9 @@
 //! FR-20.31 — one HTTP client, one trust policy per server.
 //!
-//! - **lgrai.app, and any name a public CA can vouch for:** the OS trust store and the system proxy
-//!   (FR-14.32, unchanged), so a TLS-inspecting corporate middlebox whose root came by GPO just works.
+//! - **lgrai.app, and any name a public CA can vouch for:** the OS trust store and the machine's proxy
+//!   (FR-14.32), so a TLS-inspecting corporate middlebox whose root came by GPO just works. The proxy
+//!   is the one the window follows, for the HTTP clients and the sockets alike (`sysproxy.rs`,
+//!   lgr#1014).
 //! - **A master** (an on-premises LGR Server, FR-20): the CA it was paired with, and nothing else.
 //!   Not the OS store, and never a proxy ("no proxy to the master", FR-20.31). rustls with a root
 //!   store holding that one certificate, so the rule is the same on every OS.
@@ -331,13 +333,13 @@ pub fn pinned_tls(server: &str) -> Result<Option<rustls::ClientConfig>, String> 
 }
 
 /// The one HTTP client for `server`: pinned to its CA and never proxied when it is a paired master,
-/// the OS store and the system proxy otherwise.
+/// the OS store and the machine's proxy (`sysproxy.rs`) otherwise.
 pub fn client_for(server: &str, timeout: Duration) -> Result<reqwest::blocking::Client, String> {
     let builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .user_agent(concat!("lgr-desktop/", env!("CARGO_PKG_VERSION")));
     let builder = match pinned_tls(server)? {
-        None => builder,
+        None => crate::sysproxy::reqwest_proxy(builder, server),
         Some(tls) => builder.no_proxy().use_preconfigured_tls(tls),
     };
     builder.build().map_err(|_| "client_build_failed".to_string())
@@ -359,7 +361,8 @@ pub fn desktop_headers(
 }
 
 /// A WebSocket to `url` (`wss://…`) with the same trust as [`client_for`]: pinned to the master's CA,
-/// straight to it and carrying its desktop credential, or through the OS store for anything else.
+/// straight to it and carrying its desktop credential, or through the OS store for anything else, and
+/// through the machine's proxy when it has one for `url` (lgr#1014).
 ///
 /// ⚠ The socket comes back blocking and with NO read timeout, as `tungstenite::connect`'s does: the
 /// handshake's own is taken off again. Its user hands it to `socket::HubSocket`, which is the only
@@ -368,7 +371,7 @@ pub fn desktop_headers(
 pub fn ws_connect(url: &str, token: &str) -> Result<Socket, String> {
     use tungstenite::client::IntoClientRequest;
     let Some(pin) = pin_for(url) else {
-        return tungstenite::connect(url).map(|(socket, _)| socket).map_err(|e| e.to_string());
+        return ws_connect_routed(url, crate::sysproxy::route_for(url));
     };
     let mut request = url.into_client_request().map_err(|e| e.to_string())?;
     request
@@ -381,15 +384,60 @@ pub fn ws_connect(url: &str, token: &str) -> Result<Socket, String> {
     tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
     let conn = rustls::ClientConnection::new(Arc::new(rustls_config(&pin)?), name).map_err(|e| e.to_string())?;
     let tls = rustls::StreamOwned::new(conn, tcp);
-    let (socket, _) = tungstenite::client(request, tungstenite::stream::MaybeTlsStream::Rustls(tls))
-        .map_err(|e| match e {
-            tungstenite::HandshakeError::Failure(f) => f.to_string(),
-            tungstenite::HandshakeError::Interrupted(_) => "handshake_interrupted".to_string(),
-        })?;
+    let (socket, _) = tungstenite::client(request, tungstenite::stream::MaybeTlsStream::Rustls(tls)).map_err(handshake_error)?;
     if let tungstenite::stream::MaybeTlsStream::Rustls(s) = socket.get_ref() {
         s.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
     }
     Ok(socket)
+}
+
+/// A socket to a server that is not a paired master, by `route` (lgr#1014). A proxy the shell cannot
+/// use is passed over, and the socket goes straight out as it did before (`sysproxy.rs`'s floor). A
+/// proxy that answers and refuses is obeyed.
+fn ws_connect_routed(url: &str, route: crate::sysproxy::Route) -> Result<Socket, String> {
+    let straight = || tungstenite::connect(url).map(|(socket, _)| socket).map_err(|e| e.to_string());
+    match route {
+        crate::sysproxy::Route::Direct => straight(),
+        crate::sysproxy::Route::Via(proxy) => match ws_connect_via(url, &proxy, None) {
+            Err(e) if crate::sysproxy::passed_over(&proxy) => straight().map_err(|d| format!("{e}; straight out: {d}")),
+            result => result,
+        },
+    }
+}
+
+/// [`ws_connect`] through `proxy` (lgr#1014). A `CONNECT` tunnel comes first. Inside it run the
+/// platform's TLS, which is what `tungstenite::connect` uses (the OS store, or `connector` in tests),
+/// and then the WebSocket handshake. An inspecting proxy therefore reads the socket as it reads every
+/// other call.
+fn ws_connect_via(url: &str, proxy: &crate::sysproxy::Proxy, connector: Option<tungstenite::Connector>) -> Result<Socket, String> {
+    let parsed = url::Url::parse(url).map_err(|e| e.to_string())?;
+    let host = match parsed.host().ok_or("invalid_server_url")? {
+        url::Host::Domain(d) => d.to_string(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    };
+    let port = parsed.port_or_known_default().ok_or("invalid_server_url")?;
+    let tcp = crate::sysproxy::tunnel(proxy, &host, port, Duration::from_secs(10))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
+    let (socket, _) = tungstenite::client_tls_with_config(url, tcp, None, connector).map_err(handshake_error)?;
+    let tcp = match socket.get_ref() {
+        tungstenite::stream::MaybeTlsStream::Plain(s) => s,
+        tungstenite::stream::MaybeTlsStream::NativeTls(s) => s.get_ref(),
+        tungstenite::stream::MaybeTlsStream::Rustls(s) => s.get_ref(),
+        _ => return Err("unknown_transport".into()),
+    };
+    tcp.set_read_timeout(None).map_err(|e| e.to_string())?;
+    Ok(socket)
+}
+
+fn handshake_error<S>(e: tungstenite::HandshakeError<S>) -> String
+where
+    S: tungstenite::handshake::HandshakeRole,
+{
+    match e {
+        tungstenite::HandshakeError::Failure(f) => f.to_string(),
+        tungstenite::HandshakeError::Interrupted(_) => "handshake_interrupted".to_string(),
+    }
 }
 
 /// The name TLS checks the master's certificate against. ⚠ An address is an address: rustls checks
@@ -756,6 +804,142 @@ mod tests {
         assert_eq!(json["words"][0], "chest");
         assert!(json.get("caPem").is_none() && json.get("ca_pem").is_none());
         assert_eq!(serde_json::to_value(ServerKind::Public).unwrap()["kind"], "public");
+    }
+
+    /// A WebSocket server on 127.0.0.1 that says `hello` (over TLS when given a configuration), and a
+    /// proxy in front of it that carries one `CONNECT` through and hands back the head it was asked
+    /// with. Returns the server's port, the proxy's, and that head.
+    fn hub_behind_a_proxy(tls: Option<Arc<rustls::ServerConfig>>) -> (u16, u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener};
+        fn greet<S: Read + Write>(mut ws: tungstenite::WebSocket<S>) {
+            ws.send(tungstenite::Message::Text("hello".into())).unwrap();
+            while ws.read().is_ok() {}
+        }
+        let hub = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let hub_port = hub.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (stream, _) = hub.accept().unwrap();
+            match tls {
+                None => greet(tungstenite::accept(stream).unwrap()),
+                Some(config) => {
+                    let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+                    greet(tungstenite::accept(tls).unwrap())
+                }
+            }
+        });
+        let proxy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut client, _) = proxy.accept().unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                client.read_exact(&mut b).unwrap();
+                head.push(b[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let upstream = std::net::TcpStream::connect(head.split_whitespace().nth(1).unwrap()).unwrap();
+            tx.send(head).unwrap();
+            client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap();
+            let (mut from_client, mut to_upstream) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_client, &mut to_upstream);
+                let _ = to_upstream.shutdown(Shutdown::Write);
+            });
+            let (mut from_upstream, mut to_client) = (upstream, client);
+            let _ = std::io::copy(&mut from_upstream, &mut to_client);
+            let _ = to_client.shutdown(Shutdown::Write);
+        });
+        (hub_port, proxy_port, rx)
+    }
+
+    fn local_proxy(port: u16) -> crate::sysproxy::Proxy {
+        crate::sysproxy::Proxy { host: "127.0.0.1".into(), port, authorization: None }
+    }
+
+    #[test]
+    fn a_socket_goes_through_the_machines_proxy() {
+        let (hub, proxy, asked) = hub_behind_a_proxy(None);
+        let mut socket = ws_connect_via(&format!("ws://127.0.0.1:{hub}/ws/desktop"), &local_proxy(proxy), None).unwrap();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::Text("hello".into()));
+        let head = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(head.starts_with(&format!("CONNECT 127.0.0.1:{hub} HTTP/1.1\r\n")), "{head}");
+        // ⚠ lgr#811: the socket its user reads carries no receive timeout.
+        let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_ref() else { panic!("not plain") };
+        assert_eq!(tcp.read_timeout().unwrap(), None);
+    }
+
+    #[test]
+    fn a_tls_socket_runs_its_tls_inside_the_tunnel() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().self_signed(&key).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()))
+            .unwrap();
+        let (hub, proxy, asked) = hub_behind_a_proxy(Some(Arc::new(config)));
+        // ⚠ The OS store cannot be taught a test certificate. What is under test is that the
+        // platform's TLS (SChannel on Windows) runs INSIDE the tunnel, which is where a proxy that
+        // inspects TLS reads it, and that the socket comes back as presence and the bridge read it.
+        let connector = native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build().unwrap();
+        let url = format!("wss://127.0.0.1:{hub}/ws/fiscal-bridge");
+        let mut socket = ws_connect_via(&url, &local_proxy(proxy), Some(tungstenite::Connector::NativeTls(connector))).unwrap();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::Text("hello".into()));
+        assert!(asked.recv_timeout(Duration::from_secs(5)).unwrap().starts_with(&format!("CONNECT 127.0.0.1:{hub} ")));
+        let tungstenite::stream::MaybeTlsStream::NativeTls(tls) = socket.get_ref() else { panic!("not the platform's TLS") };
+        assert_eq!(tls.get_ref().read_timeout().unwrap(), None);
+        assert!(crate::socket::HubSocket::new(socket).is_ok());
+    }
+
+    #[test]
+    fn a_proxy_that_refuses_the_socket_says_so() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = listener.accept().unwrap();
+            let mut b = [0u8; 512];
+            let _ = s.read(&mut b);
+            let _ = s.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\n\r\n");
+        });
+        let err = ws_connect_via("wss://hub.invalid/ws/desktop", &local_proxy(port), None).unwrap_err();
+        assert_eq!(err, "proxy_auth_required");
+    }
+
+    /// A proxy on 127.0.0.1 that answers one `CONNECT` with `answer`.
+    fn answering_proxy(answer: &'static [u8]) -> crate::sysproxy::Proxy {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = listener.accept().unwrap();
+            let mut b = [0u8; 512];
+            let _ = s.read(&mut b);
+            let _ = s.write_all(answer);
+        });
+        local_proxy(port)
+    }
+
+    #[test]
+    fn a_socket_goes_straight_out_when_the_proxy_cannot_be_used() {
+        use crate::sysproxy::{passed_over, Route};
+        // A proxy that wants a Windows sign-in is passed over, and the socket reaches its hub straight,
+        // as every socket did before lgr#1014.
+        let (hub, _, _) = hub_behind_a_proxy(None);
+        let url = format!("ws://127.0.0.1:{hub}/ws/desktop");
+        let signing_in = answering_proxy(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\n\r\n");
+        let mut socket = ws_connect_routed(&url, Route::Via(signing_in.clone())).unwrap();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::Text("hello".into()));
+        assert!(passed_over(&signing_in));
+        // A proxy that answers and refuses is the network deciding: obeyed, never gone around.
+        let forbidding = answering_proxy(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+        let err = ws_connect_routed(&url, Route::Via(forbidding.clone())).unwrap_err();
+        assert!(err.starts_with(&format!("proxy_refused: CONNECT 127.0.0.1:{hub} answered 403")), "{err}");
+        assert!(!passed_over(&forbidding));
     }
 
     /// Against a real LGR Server (set `LGR_TEST_MASTER` to its LAN URL and `LGR_TEST_MASTER_FP` to the

@@ -126,7 +126,11 @@ fn read(path: &std::path::Path) -> Settings {
 pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     let path = paths::settings_file(app)?;
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    // lgr#1014 — the Proxy override in force is always the one in the file, whichever path wrote it.
+    // A value that is not an address clears it: only `save_settings` writes this field, and it checks.
+    let _ = crate::sysproxy::set_override(&settings.proxy);
+    Ok(())
 }
 
 #[cfg(test)]

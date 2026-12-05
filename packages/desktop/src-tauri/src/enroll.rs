@@ -1,12 +1,13 @@
 //! C11 — enrollment and access tokens (FR-14.19, FR-14.20).
 //!
 //! ⚠ **The HTTP client is `trust.rs`'s, never one of its own** (FR-20.31). For lgrai.app that is the
-//! system proxy and the OS trust store (C09's note, C19's `proxy-tls` check). `native-tls` is
+//! machine's proxy and the OS trust store (C09's note, C19's `proxy-tls` check). `native-tls` is
 //! schannel on Windows, Secure Transport on macOS and OpenSSL on Linux, so a TLS-inspecting
 //! corporate middlebox whose root arrives by GPO just works — with rustls and a bundled root store
-//! it would not, and a corporate machine could not enroll at all. `reqwest`'s default proxy
-//! resolution reads the system settings, PAC included. For a paired master it is the CA it was
-//! paired with, and no proxy.
+//! it would not, and a corporate machine could not enroll at all. The proxy is `sysproxy.rs`'s
+//! answer, PAC and a machine-wide GPO included: `reqwest`'s own reading on Windows is the user's
+//! Internet Options alone (lgr#1014). For a paired master it is the CA it was paired with, and no
+//! proxy.
 //!
 //! ⚠ **Blocking, on purpose.** These calls happen from a Tauri command the setup screen is
 //! waiting on, and the shell has no async runtime of its own since local mode was retired.

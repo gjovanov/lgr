@@ -660,9 +660,36 @@ roomler has) · Diagnostics (FR-14.10). They are Vue views in `desktop-ui`, reus
 - **Rotate desktop key**.
 
 The shell's own connections (registration, tokens, `/ws/desktop`, the bridge socket, the
-updater) use the **system proxy (PAC included) and the OS trust store**, so a TLS-inspecting
-corporate middlebox whose root arrives by GPO just works. A start path set by an admin is shown
-read-only, with *"set by your administrator"*.
+updater) use the **machine's proxy (PAC included) and the OS trust store**, so a TLS-inspecting
+corporate middlebox whose root arrives by GPO just works. One function decides the route for
+every one of them (`sysproxy.rs`, lgr#1014):
+- a loopback server, and a paired master (FR-20.31), are never proxied;
+- the **proxy override**, when set, carries everything else: one `http://host:port`, never a
+  credential (the settings file travels in the diagnostics bundle);
+- otherwise a proxy environment variable (`HTTPS_PROXY` and the rest, with `NO_PROXY`) decides,
+  read the way reqwest reads it;
+- otherwise, on Windows, Internet Options decide, read the way the window reads them: the user's,
+  or the machine's when a GPO makes them per machine, with WPAD and a PAC script asked first and
+  then the fixed proxy and its exceptions. Off Windows the OS's own settings decide.
+
+A socket is tunnelled through the proxy with `CONNECT`, with its TLS inside the tunnel. Not
+followed: WinHTTP's own proxy (`netsh winhttp`, which the window ignores too) and SOCKS. The
+override is the shell's: the window keeps following the machine's settings.
+
+**The floor: never worse than before.** Some proxies cannot be used: one that does not answer,
+one that is not an HTTP proxy, or one that asks for a Windows sign-in (`proxy_auth_required`).
+Such a proxy is passed over for ten minutes, and the calls go straight out as they all did before.
+The log says when that starts and when it ends. A proxy that answers and refuses (`403`) is
+obeyed. The floor is there for the update check, which takes the same route: a till that a
+misread setting cut off could not even be sent the fix. A network whose only way out is its proxy
+blocks the straight route anyway, and lgr-deploy's `proxy-tls` cell still proves the proxy
+carries the calls, from mitmproxy's own record.
+
+Until lgr#1014 only the first sentence of this held. The sockets dialled straight out,
+the HTTP calls read only the user's Internet Options (no PAC, nothing a GPO set per machine), and
+the override was saved and never read.
+
+A start path set by an admin is shown read-only, with *"set by your administrator"*.
 
 **FR-14.33 — Language.** The shell follows the OS locale until the user picks one: bg for a
 Bulgarian Windows, and so on. Every string exists in all four locales. A missing key renders
