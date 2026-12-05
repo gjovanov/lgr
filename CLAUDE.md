@@ -397,6 +397,10 @@ The Portal's main authenticated view is the **App Hub** — a grid of available 
 - `mongodb-memory-server` for isolated DB per test run
 - `setupTestDB()` / `teardownTestDB()` / `clearCollections()` helpers
 - Tests import business services directly, not HTTP
+- ⚠ `clearCollections()` empties only the collections a document may have entered since the last clear,
+  as `tests/src/written-collections.ts` records them from the driver (#1018). Hand a child process the
+  database only through `testDbUri()`: what the child writes passes no record, and `testDbUri()` makes
+  every later clear of the file empty everything.
 
 **E2E tests** (`packages/e2e/`):
 - Playwright against `http://localhost:4001`
