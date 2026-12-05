@@ -175,6 +175,36 @@ variables, then the role labels
 the suite goes in the `homes` of `lgr-suite` in `runner-roles.ts`'s `ROLES`, and registers with
 `lgr-suite`. Only the reconciler gives `lgr-e2e`: a mars runner registers with `lgr-light`.
 
+## The night's clock (since 2026-12-05)
+
+The night's e2e run (`e2e-nightly.yml`) is started by `e2e-night.yml`, which starts it only if it
+has not run: one night per slot (02:17 UTC of its date), named `Night e2e <date>`
+(`packages/e2e/scripts/night-start.ts`, #1023). Two clocks start that workflow:
+
+- **`lgr-e2e-night.timer` on mars, at 02:17 UTC.** Its service asks GitHub to run `e2e-night.yml`
+  on master, as the user whose `gh` is signed in. A refused request is made again every 2 minutes,
+  six times at most. `Persistent=true`: a slot missed while mars was down is asked for at boot.
+- **GitHub's own schedule of `e2e-night.yml`**, the backup. It kept no time: from 2026-11-01 to
+  12-04 the night started a median 7.4 h after its slot (22.1 h at the latest), 30 nights of 33
+  during the working day, and one night never came. While the timer works, the backup finds the
+  night and does nothing. Without it, nights come late again, but they come.
+
+A start up to 10 minutes before a slot counts as that slot's, so a clock a little ahead of
+GitHub's does not take 02:16:50 for yesterday. The decision runs on a hosted runner, so it is made
+even while mars is down; the night itself then waits for the `lgr-e2e` runner, as before. A run
+with no `night` (one started by hand) files no issue, as before.
+
+```bash
+bash infra/ci-runner/night/install.sh --dry-run   # a dry run of e2e-night.yml: this host's gh may start it
+bash infra/ci-runner/night/install.sh             # copies the two units, enables the timer
+systemctl list-timers lgr-e2e-night.timer         # NEXT: 02:17 UTC
+sudo journalctl -u lgr-e2e-night --since -2d      # what each night's request answered
+```
+
+To stop it: `sudo systemctl disable --now lgr-e2e-night.timer`, and GitHub's schedule starts the
+nights, late. A night by hand: `gh workflow run e2e-night.yml` (the latest slot's night, if it has
+not run), or `gh workflow run e2e-nightly.yml -f night=<date>` (that night, whatever has run).
+
 ## What runs where
 
 - `Dockerfile` + `entrypoint.sh`: the official `actions/runner` release, SHA-256 checked, on

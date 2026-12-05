@@ -1,0 +1,71 @@
+name: e2e (start the night)
+
+# Starts the night's e2e run, `e2e-nightly.yml`, once a night (#1023).
+#
+# GitHub's schedule did not keep time for it: from 2026-11-01 to 12-04 the night started a median
+# 7.4 h after its 02:17 UTC slot (90th percentile 9.2 h, the latest 22.1 h), 30 nights of 33 during
+# the working day, and one night never came. So two clocks start THIS workflow:
+# - a timer on mars at 02:17 UTC (`infra/ci-runner/night/`, README "The night's clock"), on time;
+# - GitHub's own schedule, below, as the backup: if the timer stops, nights come late, not never.
+# It starts the night only if it has not run (`packages/e2e/scripts/night-start.ts`): whichever
+# clock comes first starts it, and the later one finds `Night e2e <date>` and does nothing.
+#
+# By hand: `gh workflow run e2e-night.yml` starts the night of the latest slot if it has not run;
+# `-f dry_run=true` only says what it would do. A pull request that changes this file or its script
+# runs it as a dry run.
+
+on:
+  schedule:
+    # The backup clock. Off the hour on purpose: the top of the hour is when Actions queues are busiest.
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only say what it would do, start nothing
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/e2e-night.yml'
+      - 'packages/e2e/scripts/night-start.ts'
+
+# One start at a time: a second one waits for the first, then finds the night it started. A pull
+# request's dry run waits for nobody.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('e2e-night-pr-{0}', github.ref) || 'e2e-night-start' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    name: start the night unless it has run
+    # Hosted: deciding needs nothing of ours, and it is decided even while our runners are down (the
+    # night then waits for mars, as it always has).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To start `e2e-nightly.yml`. A run the job's own token starts is a new run only for a
+      # dispatch: GitHub makes that exception, and no other event the token causes starts one.
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .bun-version
+            packages/e2e/scripts/night-start.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Start the night, or name the run that is it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A pull request's run starts nothing, whatever it finds.
+          DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+        run: bun packages/e2e/scripts/night-start.ts

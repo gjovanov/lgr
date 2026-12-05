@@ -1,0 +1,21 @@
+# Asks GitHub to run e2e-night.yml on master, which starts the night's e2e run unless it has run
+# (README "The night's clock", #1023). Started by lgr-e2e-night.timer at 02:17 UTC. As the user
+# whose `gh` is signed in on this host, like lgr-ci-roles.service.
+[Unit]
+Description=LGR CI: ask GitHub to start the night's e2e run
+After=network-online.target
+Wants=network-online.target
+# A request GitHub refuses, or that never reaches it, is made again every 2 minutes, six times at
+# most. After that GitHub's own schedule starts the night, late.
+StartLimitIntervalSec=30min
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+User=gjovanov
+Environment=HOME=/home/gjovanov
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env gh workflow run e2e-night.yml -R gjovanov/lgr --ref master
+Restart=on-failure
+RestartSec=2min
+TimeoutStartSec=60

@@ -1,0 +1,13 @@
+# 02:17 UTC every night: lgr-e2e-night.service asks GitHub to start the night's e2e run (README
+# "The night's clock", #1023). GitHub's own schedule of the same workflow is the backup, hours late.
+[Unit]
+Description=LGR CI: start the night's e2e run at 02:17 UTC
+
+[Timer]
+OnCalendar=*-*-* 02:17:00 UTC
+# A slot missed while mars was down is asked for at boot: e2e-night.yml starts a night only once.
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

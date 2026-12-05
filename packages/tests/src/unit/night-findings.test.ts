@@ -184,7 +184,7 @@ describe('e2e-nightly.yml hands them to the job that files the issue', () => {
     expect(job.some(l => l.trim() === 'needs: e2e')).toBe(true)
   })
 
-  it('test names reach the script as data, and only a scheduled night files', () => {
+  it('test names reach the script as data, and only a night files', () => {
     const step = stepsOf('report').find(s => s.title === 'File or update an issue')!
     const run = step.lines.slice(step.lines.findIndex(l => l.trim() === 'run: |') + 1)
     expect(run.length).toBeGreaterThan(10)
@@ -194,9 +194,11 @@ describe('e2e-nightly.yml hands them to the job that files the issue', () => {
     expect(env).toContain('RETRIED: ${{ needs.e2e.outputs.retried }}')
     expect(env).toContain('FINDINGS: ${{ needs.e2e.outputs.findings }}')
     expect(env).toContain('RESULT: ${{ needs.e2e.result }}')
+    // A night is a run `e2e-night.yml` started, with its date (#1023): that is what files.
+    expect(env).toContain('NIGHT: ${{ inputs.night }}')
     // The exit for a run started by hand comes before the first call that writes.
     const text = run.map(l => l.trim())
-    const byHand = text.indexOf('if [ "$GITHUB_EVENT_NAME" != schedule ]; then')
+    const byHand = text.indexOf('if [ -z "$NIGHT" ]; then')
     const firstCall = text.findIndex(l => /\bgh issue\b/.test(l))
     expect(byHand).toBeGreaterThan(0)
     expect(text.slice(byHand, firstCall)).toContain('exit 0')
