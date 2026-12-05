@@ -102,17 +102,17 @@ export async function allowSalesWithoutPrinter(orgId: Types.ObjectId | string): 
 }
 
 /**
- * The hash of every factory user's password ('test123'), made ONCE per test process.
+ * The hash of every factory user's password ('test123'): argon2id at its lowest cost, made once a file.
  *
- * ⚠ It used to be hashed per user. argon2id is slow on purpose: 232 ms on the CI runner while a
- * suite runs (62 ms on a developer's machine), and `tillWorld` makes two users for every test, so
- * a till test spent ~0.46 s of its ~2.3 s proving twice that a password hashes (measured
- * 2026-11-10: `cash-invoice-refunds.flow` alone, 308 tests, 12 of the suite's 14 minutes).
- * Two factory users now carry the same hash, which no test or code compares. A test about the
- * hash itself passes its own (`password: await Bun.password.hash(...)`), as they all did already.
+ * ⚠ argon2id is slow on purpose: 232 ms on the CI runner while a suite runs. Hashed per user, a till
+ * test spent ~0.46 s of its ~2.3 s on it (2026-11-10); hashed once per process at production cost,
+ * it was still once a FILE, since `--parallel` gives each file its own module registry: 97 of 120
+ * files paid it (#1021). At `m=64,t=1` it takes ~0.1 ms and still signs a factory user in (the verify
+ * reads the cost from the hash, so it is as fast). No code reads a hash's cost, and no test or code
+ * compares two users' hashes. A test about hashing passes its own (`await Bun.password.hash(...)`).
  */
 let testPasswordHash: Promise<string> | undefined
-const defaultPasswordHash = () => (testPasswordHash ??= Bun.password.hash('test123'))
+const defaultPasswordHash = () => (testPasswordHash ??= Bun.password.hash('test123', { algorithm: 'argon2id', memoryCost: 64, timeCost: 1 }))
 
 /**
  * The legacy fields a test names a person's access by (`role`, `permissions`, `permissionSetIds`): the fixture's words

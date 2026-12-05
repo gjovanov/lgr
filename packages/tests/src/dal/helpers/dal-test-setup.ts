@@ -1,6 +1,5 @@
 import type { RepositoryRegistry } from 'dal'
-import { MongoMemoryServer } from 'mongodb-memory-server'
-import { mongoose } from 'db/connection'
+import { setupTestDB, teardownTestDB } from '../../setup'
 
 /**
  * Backing for the repository tests in `../repos`.
@@ -11,51 +10,18 @@ import { mongoose } from 'db/connection'
  * through **`dal`'s own interface** rather than reaching for `dal-mongo` directly, which is what
  * makes those 70 test bodies cover the interface at all — they are not redundant with the
  * integration suites, and none of them was deleted.
- */
-
-let mongod: MongoMemoryServer | null = null
-let mongoSetupPromise: Promise<void> | null = null
-/**
- * How many suites are still using the shared server.
  *
- * ⚠ Refcounted because the nine `../repos/*.repo.test.ts` files run in ONE Bun process and share
- * one server. Stopping it in the first file's `afterAll` would take the database out from under
- * the other eight.
+ * They run on the database every other test file gets from `setupTestDB()`: the run's shared replica
+ * set, or one of the file's own (#1021). Each file used to start a `MongoMemoryServer` and build every
+ * collection and index on it: the refcount meant to share one server across files was per file, since
+ * `--parallel` gives each file its own module registry.
  */
-let users = 0
 
-/**
- * Create a RepositoryRegistry backed by MongoDB (mongodb-memory-server).
- */
+/** A RepositoryRegistry over the test database. Pair each call with {@link releaseMongoRepos}. */
 export async function setupMongoRepos(): Promise<RepositoryRegistry> {
-  users++
-  if (!mongoSetupPromise) {
-    mongoSetupPromise = (async () => {
-      if (mongoose.connection.readyState !== 1) {
-        mongod = await MongoMemoryServer.create()
-        const uri = mongod.getUri()
-        await mongoose.connect(uri)
-      }
-      // Import dal-mongo first to register all models
-      const { createMongoRepositories: create } = await import('dal-mongo')
-      // Now sync indexes (all models are registered)
-      await ensureMongoIndexes()
-      return create
-    })()
-  }
-  const createFn = await mongoSetupPromise
-  return createFn({ backend: 'mongo' })
-}
-
-let indexSyncDone = false
-
-/**
- * Ensure MongoDB indexes are synced (only runs once per process).
- */
-async function ensureMongoIndexes(): Promise<void> {
-  if (indexSyncDone) return
-  await mongoose.syncIndexes()
-  indexSyncDone = true
+  await setupTestDB()
+  const { createMongoRepositories } = await import('dal-mongo')
+  return createMongoRepositories({ backend: 'mongo' })
 }
 
 /**
@@ -102,35 +68,12 @@ export async function createTestOrg(repos: RepositoryRegistry): Promise<string> 
 }
 
 /**
- * Release this suite's hold on the shared server, stopping it once nobody is left.
+ * Release this suite's hold on the test database (`teardownTestDB()` counts the holds).
  *
- * ⚠ **This is a disk leak fix, and the leak was ~300 MB per `bun run test`.** The nine repo suites
- * started a `MongoMemoryServer` and their `afterAll` said "cleanup handled by process exit" — which
- * is false. `mongodb-memory-server` removes its `dbPath` inside `stop()`, not on exit, so every run
- * left a ~302 MB `%TEMP%/mongo-mem-*` directory behind. 36 of them had accumulated (10.9 GB) before
- * anybody noticed, and `teardownAll` — which did the right thing — was **called by nothing**: its
- * only reference in the repository was its own definition.
- *
- * ⚠ Still best-effort on the stop itself. An abnormal exit (a killed run, a hook timeout cascade)
- * skips `afterAll` entirely and no in-process fix can cover that, which is why
- * `scripts/clean-mongo-mem.ts` exists as the sweeper.
+ * ⚠ It must run: a replica set of the file's own (no shared one) removes its data directory inside
+ * `stop()`, not on exit. When these suites started servers of their own and never stopped them, every
+ * run left ~300 MB in `%TEMP%/mongo-mem-*`. A killed run still skips it: `scripts/clean-mongo-mem.ts`.
  */
 export async function releaseMongoRepos(): Promise<void> {
-  users--
-  if (users > 0) return
-  mongoSetupPromise = null
-  indexSyncDone = false
-  await mongoose.disconnect().catch(() => {})
-  if (mongod) {
-    // `doCleanup` is the default, but it is named here because it is the entire point: without it
-    // the process leaves its data directory on disk.
-    await mongod.stop({ doCleanup: true, force: false }).catch(() => {})
-    mongod = null
-  }
-}
-
-/** @deprecated Use {@link releaseMongoRepos} — it refcounts, this does not. */
-export async function teardownAll(): Promise<void> {
-  users = 1
-  await releaseMongoRepos()
+  await teardownTestDB()
 }

@@ -218,7 +218,13 @@ async function clearEverything(db: Db): Promise<string[]> {
   return names
 }
 
+/**
+ * Four deletes at a time, never all at once (#1021): right after a connect the pool is empty, and 113
+ * deletes at once made it open ~16 connections, two at a time, which took longer than the deletes.
+ */
 async function emptyCollections(db: Db, names: string[]): Promise<void> {
   // system.* (a view's definition, say) refuses a plain delete.
-  await Promise.all(names.filter(n => !n.startsWith('system.')).map(n => db.collection(n).deleteMany({})))
+  const queue = names.filter(n => !n.startsWith('system.'))
+  const lane = async () => { for (let n = queue.shift(); n !== undefined; n = queue.shift()) await db.collection(n).deleteMany({}) }
+  await Promise.all([lane(), lane(), lane(), lane()])
 }
