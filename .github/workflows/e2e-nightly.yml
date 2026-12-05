@@ -4,26 +4,36 @@ name: e2e (nightly)
 # `ci.yml` used to say: the nightly cron on mars was roomler-ai's. `desktops-security.spec` named a
 # route that never existed for four weeks, and nobody could have known.
 #
-# Not on every pull request: it holds one of the two mars runners for about 40 minutes, against
-# CI's 5. To run it for a branch: `gh workflow run e2e-nightly.yml --ref <branch>`. A pull request
-# that changes this file or its script runs it by itself, so such a change is proven before it
-# becomes the night's problem.
+# A night is started by `e2e-night.yml`, at 02:17 UTC (04:17 or 05:17 in Sofia, before the morning
+# imports), with `night` set to its date. This workflow has no schedule of its own (#1023): GitHub's
+# started it a median 7.4 h late, mostly in the working day, and a second clock here would start a
+# second night.
+#
+# Not on every pull request: it holds a mars runner for about 40 minutes, against CI's 5. To run it
+# for a branch: `gh workflow run e2e-nightly.yml --ref <branch>`. A pull request that changes this
+# file or its script runs it by itself, so such a change is proven before it becomes the night's
+# problem.
 #
 # The stubs, the seed and the server are `packages/e2e/scripts/nightly.ts`, which runs the same way
 # on a developer's machine.
 #
-# A scheduled night that failed, or did not finish, opens or adds to the issue "Nightly e2e is
-# failing". One that passed with a test that needed a retry opens "Nightly e2e needed a retry". Both
-# name the tests (`night-summary.ts` collects them, `night-findings.ts` hands them to the `report`
-# job). A run started by hand files nothing: its `report` job prints what a night with that result
+# A night that failed, or did not finish, opens or adds to the issue "Nightly e2e is failing". One
+# that passed with a test that needed a retry opens "Nightly e2e needed a retry". Both name the
+# tests (`night-summary.ts` collects them, `night-findings.ts` hands them to the `report` job). A
+# run started without `night` files nothing: its `report` job prints what a night with that result
 # would have filed, which is how a change to this part is proven before a night needs it.
 
+# `Night e2e <date>` is how `e2e-night.yml` finds tonight's run, so a night is named that and nothing
+# else is. Any other run keeps GitHub's own name: an empty run-name is GitHub's default.
+run-name: ${{ inputs.night && format('Night e2e {0}', inputs.night) || '' }}
+
 on:
-  schedule:
-    # 04:17 or 05:17 in Sofia, before the morning imports. Off the hour on purpose, like the dry
-    # build: the top of the hour is when Actions queues are busiest.
-    - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      night:
+        description: 'The night this run is (YYYY-MM-DD), which e2e-night.yml sets. Empty: a run by hand, which files no issue.'
+        type: string
+        default: ''
   pull_request:
     paths:
       - '.github/workflows/e2e-nightly.yml'
@@ -174,6 +184,8 @@ jobs:
           RESULT: ${{ needs.e2e.result }}
           RETRIED: ${{ needs.e2e.outputs.retried }}
           FINDINGS: ${{ needs.e2e.outputs.findings }}
+          # The night's date, which `e2e-night.yml` passes. Empty for a run started by hand.
+          NIGHT: ${{ inputs.night }}
         run: |
           TITLE="Nightly e2e is failing"
           EVIDENCE="The report and traces are the run's \`playwright-report\` artifact, kept 7 days."
@@ -190,9 +202,9 @@ jobs:
             FINDINGS="No test reported a result: the job ended before the suite did, or outside it."
             EVIDENCE="There is no report then: the run's log says where it stopped."
           fi
-          BODY=$(printf '%s\n' "$LEAD" "" "$FINDINGS" "" "Run: $RUN_URL" "Commit: $GITHUB_SHA" "" "$EVIDENCE")
-          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
-            echo "Not a scheduled night, so nothing is filed. A night with this result would file:"
+          BODY=$(printf '%s\n' "$LEAD" "" "$FINDINGS" "" "Night: ${NIGHT:-none, started by hand}" "Run: $RUN_URL" "Commit: $GITHUB_SHA" "" "$EVIDENCE")
+          if [ -z "$NIGHT" ]; then
+            echo "Not a night (no night input), so nothing is filed. A night with this result would file:"
             printf '\n%s\n\n%s\n' "$TITLE" "$BODY"
             exit 0
           fi
